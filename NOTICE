@@ -1,0 +1,12 @@
+Anti-Fugato
+Copyright 2026 Anti-Fugato Contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+
+This project draws architectural inspiration from Fugato (https://github.com/Ghqqqq/fugato),
+which is licensed under the Apache License, Version 2.0 (a fork of openai/codex-plugin-cc).
+Core ideas adapted for Antigravity include evidence-first worker reporting (separating
+observed command execution from model claims), role-based Codex model/effort routing,
+parent-bridge mid-turn Q&A (`ask_parent`), read-only & adversarial review workflows,
+and read-only live activity observation.

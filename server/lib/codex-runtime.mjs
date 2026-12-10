@@ -1,0 +1,1354 @@
+import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
+
+import { CodexAppServerClient } from "./app-server-client.mjs";
+import { ForumStore, formatForumReadText } from "./forum.mjs";
+import { buildAdversarialReviewPrompt, resolveReviewTarget } from "./git-review.mjs";
+import { WorkerNameAllocator } from "./names.mjs";
+import {
+  buildReportV2,
+  stripTerminalControl,
+  truncateText,
+  WORKER_DEVELOPER_INSTRUCTIONS
+} from "./report.mjs";
+import { BUILTIN_ROLES, resolveDispatchProfile } from "./roles.mjs";
+import { buildMemberSystemInstructions } from "./roundtable-personas.mjs";
+import { StateStore } from "./state-store.mjs";
+
+const BUNDLED_BRIDGE_SCRIPT = fileURLToPath(new URL("./parent-bridge-mcp.mjs", import.meta.url));
+const DEV_BRIDGE_SCRIPT = fileURLToPath(new URL("../parent-bridge-mcp.mjs", import.meta.url));
+const PARENT_BRIDGE_SCRIPT = fs.existsSync(BUNDLED_BRIDGE_SCRIPT)
+  ? BUNDLED_BRIDGE_SCRIPT
+  : DEV_BRIDGE_SCRIPT;
+const PARENT_BRIDGE_SERVER = "anti_fugato_parent";
+const MAX_WAIT_SEC = 120;
+const DEFAULT_WAIT_SEC = 45;
+const QUESTION_TIMEOUT_MS = 900_000;
+
+function countDiffLines(diffText) {
+  if (typeof diffText !== "string" || !diffText) return { added: 0, removed: 0 };
+  let added = 0;
+  let removed = 0;
+  for (const line of diffText.split("\n")) {
+    if (line.startsWith("+++") || line.startsWith("---")) continue;
+    if (line.startsWith("+")) added++;
+    else if (line.startsWith("-")) removed++;
+  }
+  return { added, removed };
+}
+
+function summarizeCommand(cmd) {
+  const s = stripTerminalControl(String(cmd ?? "")).replace(/\s+/g, " ").trim();
+  return s.length > 96 ? `${s.slice(0, 93)}...` : s;
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+export class CodexRuntime extends EventEmitter {
+  constructor(options = {}) {
+    super();
+    this.dataDir = path.resolve(
+      options.dataDir ||
+        process.env.ANTI_FUGATO_DATA_DIR ||
+        path.join(os.homedir(), ".gemini", "anti-fugato-data")
+    );
+    this.codexBin = options.codexBin || process.env.ANTI_FUGATO_CODEX_BIN || "codex";
+    this.codexArgs = options.codexArgs || ["app-server"];
+    this.codexHome = options.codexHome || process.env.ANTI_FUGATO_CODEX_HOME || null;
+    this.questionTimeoutMs = options.questionTimeoutMs || QUESTION_TIMEOUT_MS;
+
+    this.store = new StateStore(this.dataDir);
+    this.forum = new ForumStore(this.dataDir);
+    const existingNames = this.store.listIndex().map(j => j.workerName).filter(Boolean);
+    this.nameAllocator = new WorkerNameAllocator(existingNames);
+
+    /** @type {Map<string, any>} */
+    this.jobs = new Map();
+    /** @type {Map<string, string>} threadId -> active jobId */
+    this.threadToJob = new Map();
+    /** @type {Map<string, { resolve: Function, reject: Function, question: any, timer: any }>} */
+    this.pendingQuestionResolvers = new Map();
+
+    // Hydrate recent non-active jobs from disk so continue/status works across restarts
+    for (const summary of this.store.listIndex().slice(0, 50)) {
+      const full = this.store.loadJob(summary.id);
+      if (full) {
+        // Any job left "running" or "needs_answer" from a previous dead server process is interrupted
+        if (full.status === "running" || full.status === "queued" || full.status === "needs_answer") {
+          full.status = "cancelled";
+          full.pendingQuestion = null;
+          full.error = full.error || "Previous MCP server process restarted while this job was active.";
+          full.completedAt = full.completedAt || nowIso();
+          this.store.saveJob(full);
+        }
+        this.jobs.set(full.id, full);
+      }
+    }
+
+    this.client = null;
+    this.connectPromise = null;
+    this.loadedThreads = new Set();
+    this.modelsCache = null;
+
+    this.ipcServer = null;
+    this.ipcSocketPath = null;
+    this.ipcToken = crypto.randomBytes(24).toString("hex");
+  }
+
+  async ensureIpcServer() {
+    if (this.ipcServer) return this.ipcSocketPath;
+
+    // Keep socket path short (macOS sun_path limit is 104 bytes)
+    const sockDir = path.join(os.tmpdir(), "anti-fugato-ipc");
+    fs.mkdirSync(sockDir, { recursive: true, mode: 0o700 });
+    const sockPath = path.join(sockDir, `af-${process.pid}-${crypto.randomBytes(4).toString("hex")}.sock`);
+    try {
+      fs.unlinkSync(sockPath);
+    } catch {
+      // ignore
+    }
+
+    await new Promise((resolve, reject) => {
+      const server = net.createServer(socket => this._handleIpcConnection(socket));
+      server.once("error", reject);
+      server.listen(sockPath, () => {
+        try {
+          fs.chmodSync(sockPath, 0o600);
+        } catch {
+          // ignore
+        }
+        this.ipcServer = server;
+        this.ipcSocketPath = sockPath;
+        resolve();
+      });
+    });
+
+    return this.ipcSocketPath;
+  }
+
+  _handleIpcConnection(socket) {
+    let buffer = "";
+    socket.setEncoding("utf8");
+    socket.on("data", chunk => {
+      buffer += chunk;
+      const idx = buffer.indexOf("\n");
+      if (idx < 0) return;
+      const line = buffer.slice(0, idx);
+      buffer = "";
+
+      let req;
+      try {
+        req = JSON.parse(line);
+      } catch {
+        socket.end(`${JSON.stringify({ ok: false, error: "Invalid JSON" })}\n`);
+        return;
+      }
+
+      if (!req || req.token !== this.ipcToken) {
+        socket.end(`${JSON.stringify({ ok: false, error: "Unauthorized IPC token" })}\n`);
+        return;
+      }
+
+      if (req.type === "ask_parent") {
+        this._handleAskParent(req, socket);
+      } else if (req.type === "forum_read") {
+        try {
+          const res = this.forum.read({
+            roomId: req.roomId,
+            viewerKind: "member",
+            viewerName: req.memberName,
+            after: req.after,
+            thread: req.thread,
+            kind: req.kind,
+            limit: req.limit
+          });
+          socket.end(`${JSON.stringify({ ok: true, text: formatForumReadText(res), data: res })}\n`);
+        } catch (err) {
+          socket.end(`${JSON.stringify({ ok: false, error: err?.message || "forum_read failed" })}\n`);
+        }
+      } else if (req.type === "forum_post") {
+        try {
+          const res = this.forum.post({
+            roomId: req.roomId,
+            authorKind: "member",
+            authorName: req.memberName,
+            kind: req.kind,
+            title: req.title,
+            body: req.body,
+            replyTo: req.replyTo,
+            thread: req.thread,
+            label: req.label,
+            refs: req.refs,
+            mentions: req.mentions
+          });
+          this.emit("change", { type: "forum_post", roomId: req.roomId, seq: res.post.seq });
+          const text = `Posted #${res.post.seq} (${res.post.kind}) as ${res.post.author.name}${res.post.initial ? " [first record — peer posts are now unsealed]" : ""}.`;
+          socket.end(`${JSON.stringify({ ok: true, text, post: res.post })}\n`);
+        } catch (err) {
+          socket.end(`${JSON.stringify({ ok: false, error: err?.message || "forum_post failed" })}\n`);
+        }
+      } else {
+        socket.end(`${JSON.stringify({ ok: false, error: `Unknown IPC request type: ${req.type}` })}\n`);
+      }
+    });
+  }
+
+  _handleAskParent(req, socket) {
+    const job = this._resolveActiveJobForBridge(req.jobId, req.threadId);
+    if (!job) {
+      socket.end(`${JSON.stringify({ ok: false, error: "No active job found for ask_parent." })}\n`);
+      return;
+    }
+
+    if (this.pendingQuestionResolvers.has(job.id)) {
+      socket.end(`${JSON.stringify({ ok: false, error: "Another question is already pending for this job." })}\n`);
+      return;
+    }
+
+    const questionId = `q_${crypto.randomBytes(4).toString("hex")}`;
+    const createdAt = nowIso();
+    const expiresAt = new Date(Date.now() + this.questionTimeoutMs).toISOString();
+    const questionObj = {
+      id: questionId,
+      callId: req.callId ?? null,
+      kind: req.kind || "question",
+      question: stripTerminalControl(String(req.question || "")),
+      context: req.context ? stripTerminalControl(String(req.context)) : null,
+      options: Array.isArray(req.options) ? req.options.map(o => stripTerminalControl(String(o))) : null,
+      createdAt,
+      expiresAt
+    };
+
+    job.status = "needs_answer";
+    job.pendingQuestion = questionObj;
+    job.updatedAt = nowIso();
+    this._appendActivity(job, {
+      type: "question",
+      questionId,
+      question: questionObj.question,
+      context: questionObj.context,
+      options: questionObj.options,
+      summary: `Asked parent (${questionId}): ${truncateText(questionObj.question, 120)}`
+    });
+    this._persistAndNotify(job, "needs_answer");
+
+    const timer = setTimeout(() => {
+      const entry = this.pendingQuestionResolvers.get(job.id);
+      if (!entry || entry.question.id !== questionId) return;
+      this.pendingQuestionResolvers.delete(job.id);
+      if (job.pendingQuestion?.id === questionId) {
+        job.pendingQuestion = null;
+        if (job.status === "needs_answer") job.status = "running";
+        job.updatedAt = nowIso();
+        this._appendActivity(job, {
+          type: "question_timeout",
+          summary: `Question ${questionId} timed out waiting for parent.`
+        });
+        this._persistAndNotify(job, "activity");
+      }
+      entry.reject(new Error("Question timed out waiting for parent answer."));
+    }, this.questionTimeoutMs);
+    timer.unref?.();
+
+    const resolver = {
+      question: questionObj,
+      timer,
+      resolve: answerText => {
+        clearTimeout(timer);
+        if (!socket.destroyed) {
+          socket.end(`${JSON.stringify({ ok: true, questionId, answer: answerText })}\n`);
+        }
+      },
+      reject: err => {
+        clearTimeout(timer);
+        if (!socket.destroyed) {
+          socket.end(`${JSON.stringify({ ok: false, error: err?.message || "Cancelled" })}\n`);
+        }
+      }
+    };
+
+    this.pendingQuestionResolvers.set(job.id, resolver);
+
+    socket.once("close", () => {
+      const current = this.pendingQuestionResolvers.get(job.id);
+      if (current && current.question.id === questionId) {
+        clearTimeout(current.timer);
+        this.pendingQuestionResolvers.delete(job.id);
+        if (job.pendingQuestion?.id === questionId) {
+          job.pendingQuestion = null;
+          if (job.status === "needs_answer") job.status = "running";
+          job.updatedAt = nowIso();
+          this._persistAndNotify(job, "activity");
+        }
+      }
+    });
+  }
+
+  _resolveActiveJobForBridge(jobId, threadId) {
+    if (jobId) {
+      const byId = this.jobs.get(jobId);
+      if (byId && (byId.status === "running" || byId.status === "queued")) return byId;
+    }
+    if (threadId) {
+      const mapped = this.threadToJob.get(threadId);
+      if (mapped) {
+        const byThread = this.jobs.get(mapped);
+        if (byThread && (byThread.status === "running" || byThread.status === "queued")) return byThread;
+      }
+    }
+    return null;
+  }
+
+  async ensureClient() {
+    if (this.client && this.client.initialized && !this.client.closed) {
+      return this.client;
+    }
+    if (this.connectPromise) {
+      return this.connectPromise;
+    }
+
+    this.connectPromise = (async () => {
+      const client = new CodexAppServerClient({
+        codexBin: this.codexBin,
+        codexArgs: this.codexArgs,
+        codexHome: this.codexHome,
+        onNotification: msg => this._handleCodexNotification(msg),
+        onServerRequest: msg => this._handleCodexServerRequest(msg),
+        onClose: err => this._handleClientClose(err)
+      });
+      await client.connect();
+      this.client = client;
+      this.loadedThreads.clear();
+      return client;
+    })();
+
+    try {
+      return await this.connectPromise;
+    } finally {
+      this.connectPromise = null;
+    }
+  }
+
+  _handleClientClose(err) {
+    this.loadedThreads.clear();
+    // Fail any in-flight jobs owned by this dead app-server
+    for (const job of this.jobs.values()) {
+      if (job.status === "running" || job.status === "queued" || job.status === "needs_answer") {
+        this._rejectPendingQuestion(job.id, err);
+        job.status = "failed";
+        job.pendingQuestion = null;
+        job.error = err?.message || "Codex app-server disconnected unexpectedly.";
+        job.completedAt = nowIso();
+        job.updatedAt = job.completedAt;
+        this._persistAndNotify(job, "done");
+      }
+    }
+    this.client = null;
+  }
+
+  _handleCodexServerRequest(msg) {
+    // Under approvalPolicy="never" these should not occur, but always respond safely instead of hanging.
+    if (msg.method?.includes("Approval")) {
+      return { decision: "decline" };
+    }
+    return { error: { code: -32601, message: `Unsupported server request: ${msg.method}` } };
+  }
+
+  _buildParentBridgeConfig(jobId, threadId = null, roundtable = null) {
+    if (!this.ipcSocketPath) return {};
+    const hasRoundtable = Boolean(roundtable?.roomId && roundtable?.memberName);
+    const env = {
+      ANTI_FUGATO_IPC_SOCKET: this.ipcSocketPath,
+      ANTI_FUGATO_IPC_TOKEN: this.ipcToken,
+      ANTI_FUGATO_QUESTION_TIMEOUT_MS: String(this.questionTimeoutMs),
+      ...(threadId ? { ANTI_FUGATO_THREAD_ID: threadId } : { ANTI_FUGATO_JOB_ID: jobId }),
+      ...(hasRoundtable
+        ? {
+            ANTI_FUGATO_ROOM_ID: roundtable.roomId,
+            ANTI_FUGATO_MEMBER_NAME: roundtable.memberName
+          }
+        : {})
+    };
+    if (process.env.TMPDIR) env.TMPDIR = process.env.TMPDIR;
+
+    const enabledTools = hasRoundtable ? ["ask_parent", "forum_read", "forum_post"] : ["ask_parent"];
+    const toolsApproval = hasRoundtable
+      ? {
+          ask_parent: { approval_mode: "approve" },
+          forum_read: { approval_mode: "approve" },
+          forum_post: { approval_mode: "approve" }
+        }
+      : { ask_parent: { approval_mode: "approve" } };
+
+    return {
+      mcp_servers: {
+        [PARENT_BRIDGE_SERVER]: {
+          command: process.execPath,
+          args: [PARENT_BRIDGE_SCRIPT],
+          env,
+          enabled: true,
+          enabled_tools: enabledTools,
+          omit_tools_from: ["code_mode", "deferred"],
+          tools: toolsApproval,
+          startup_timeout_sec: 20,
+          tool_timeout_sec: Math.min(86400, Math.ceil(this.questionTimeoutMs / 1000) + 60)
+        }
+      }
+    };
+  }
+
+  _appendActivity(job, entry) {
+    if (!Array.isArray(job.activity)) job.activity = [];
+    job.activity.push({
+      seq: job.activity.length + 1,
+      ts: nowIso(),
+      ...entry
+    });
+    if (job.activity.length > 500) {
+      job.activity = job.activity.slice(-500);
+    }
+  }
+
+  _persistAndNotify(job, eventType = "activity") {
+    this.store.saveJob(job);
+    this.emit(`job:${job.id}`, { type: eventType, job });
+    this.emit("change", { type: eventType, jobId: job.id, status: job.status });
+  }
+
+  _handleCodexNotification(msg) {
+    const method = msg.method;
+    const params = msg.params || {};
+    const threadId = params.threadId || params.thread?.id || null;
+    if (!threadId) return;
+
+    const jobId = this.threadToJob.get(threadId);
+    if (!jobId) return;
+    const job = this.jobs.get(jobId);
+    if (!job) return;
+
+    // Ignore notifications for unrelated child threads if any
+    if (job.threadId && threadId !== job.threadId) return;
+
+    switch (method) {
+      case "turn/started": {
+        if (params.turn?.id) {
+          job.turnId = params.turn.id;
+        }
+        job.updatedAt = nowIso();
+        this._appendActivity(job, {
+          type: "turn",
+          summary: `Turn started (${job.turnId ?? "active"})`
+        });
+        this._persistAndNotify(job, "activity");
+        break;
+      }
+
+      case "thread/tokenUsage/updated": {
+        const total = params.tokenUsage?.total;
+        if (total && typeof total === "object") {
+          const keys = [
+            "inputTokens",
+            "cachedInputTokens",
+            "outputTokens",
+            "reasoningOutputTokens",
+            "totalTokens"
+          ];
+          if (!job._usageBaseline) {
+            job._usageBaseline = Object.fromEntries(keys.map(k => [k, 0]));
+          }
+          const delta = {};
+          for (const k of keys) {
+            const val = Number(total[k] ?? 0);
+            const base = Number(job._usageBaseline[k] ?? 0);
+            delta[k] = Math.max(0, val - base);
+          }
+          job.usage = delta;
+          job._lastTotalUsage = Object.fromEntries(keys.map(k => [k, Number(total[k] ?? 0)]));
+          job.updatedAt = nowIso();
+          this._persistAndNotify(job, "usage");
+        }
+        break;
+      }
+
+      case "item/started": {
+        const item = params.item;
+        if (!item) break;
+        if (item.type === "commandExecution") {
+          const cleanCmd = stripTerminalControl(String(item.command ?? ""));
+          this._appendActivity(job, {
+            type: "command_start",
+            itemId: item.id,
+            command: cleanCmd,
+            summary: `Running: ${summarizeCommand(cleanCmd)}`
+          });
+          job.updatedAt = nowIso();
+          this._persistAndNotify(job, "activity");
+        } else if (item.type === "mcpToolCall") {
+          this._appendActivity(job, {
+            type: "tool_start",
+            itemId: item.id,
+            summary: `Tool: ${item.server}.${item.tool}`
+          });
+          job.updatedAt = nowIso();
+          this._persistAndNotify(job, "activity");
+        } else if (item.type === "webSearch") {
+          this._appendActivity(job, {
+            type: "web_search",
+            itemId: item.id,
+            summary: `Search: ${truncateText(item.query || "", 90)}`
+          });
+          job.updatedAt = nowIso();
+          this._persistAndNotify(job, "activity");
+        }
+        break;
+      }
+
+      case "item/completed": {
+        const item = params.item;
+        if (!item) break;
+
+        if (item.type === "commandExecution") {
+          const record = {
+            id: item.id ?? null,
+            command: stripTerminalControl(String(item.command ?? "")),
+            cwd: item.cwd ?? job.cwd ?? null,
+            exitCode: item.exitCode ?? null,
+            status: item.status ?? "completed",
+            durationMs: typeof item.durationMs === "number" ? item.durationMs : null,
+            outputSnippet: item.aggregatedOutput ? truncateText(item.aggregatedOutput, 1200) : null
+          };
+          if (!Array.isArray(job.commandsRan)) job.commandsRan = [];
+          job.commandsRan.push(record);
+          const exitLabel = record.exitCode !== null ? `exit ${record.exitCode}` : record.status;
+          this._appendActivity(job, {
+            type: "command",
+            itemId: item.id,
+            command: record.command,
+            cwd: record.cwd,
+            exitCode: record.exitCode,
+            durationMs: record.durationMs,
+            status: record.status,
+            outputSnippet: record.outputSnippet,
+            summary: `${summarizeCommand(record.command)} → ${exitLabel}`
+          });
+          job.updatedAt = nowIso();
+          this._persistAndNotify(job, "activity");
+        } else if (item.type === "fileChange") {
+          const changes = Array.isArray(item.changes) ? item.changes : [];
+          if (!Array.isArray(job.touchedFiles)) job.touchedFiles = [];
+          for (const ch of changes) {
+            const filePath = ch?.path;
+            if (!filePath) continue;
+            const kind = typeof ch.kind === "string" ? ch.kind : ch.kind?.type || "update";
+            const { added, removed } = countDiffLines(ch.diff);
+            const diffSnippet = typeof ch.diff === "string" && ch.diff ? truncateText(ch.diff, 2400) : null;
+            const existing = job.touchedFiles.find(f => f.path === filePath);
+            if (existing) {
+              existing.kind = kind;
+              existing.added = (existing.added ?? 0) + added;
+              existing.removed = (existing.removed ?? 0) + removed;
+              if (diffSnippet) existing.diffSnippet = diffSnippet;
+            } else {
+              job.touchedFiles.push({ path: filePath, kind, added, removed, ...(diffSnippet ? { diffSnippet } : {}) });
+            }
+            this._appendActivity(job, {
+              type: "file_change",
+              itemId: item.id,
+              path: filePath,
+              kind,
+              added,
+              removed,
+              diffSnippet,
+              summary: `${kind === "add" ? "Write" : kind === "delete" ? "Delete" : "Edit"}(${filePath}) +${added} -${removed}`
+            });
+          }
+          job.updatedAt = nowIso();
+          this._persistAndNotify(job, "activity");
+        } else if (item.type === "agentMessage") {
+          if (typeof item.text === "string" && item.text.trim()) {
+            job.summary = item.text;
+            this._appendActivity(job, {
+              type: "message",
+              itemId: item.id,
+              text: truncateText(item.text, 8000),
+              summary: truncateText(item.text, 140)
+            });
+            job.updatedAt = nowIso();
+            this._persistAndNotify(job, "activity");
+          }
+        } else if (item.type === "exitedReviewMode") {
+          if (typeof item.review === "string" && item.review.trim()) {
+            job.summary = item.review;
+            this._appendActivity(job, {
+              type: "review",
+              itemId: item.id,
+              text: truncateText(item.review, 8000),
+              summary: truncateText(item.review, 140)
+            });
+            job.updatedAt = nowIso();
+            this._persistAndNotify(job, "activity");
+          }
+        } else if (item.type === "plan") {
+          if (typeof item.text === "string" && item.text.trim()) {
+            this._appendActivity(job, {
+              type: "plan",
+              itemId: item.id,
+              summary: truncateText(item.text, 140)
+            });
+            job.updatedAt = nowIso();
+            this._persistAndNotify(job, "activity");
+          }
+        } else if (item.type === "mcpToolCall") {
+          this._appendActivity(job, {
+            type: "tool",
+            itemId: item.id,
+            summary: `${item.server}.${item.tool} → ${item.status || "completed"}`
+          });
+          job.updatedAt = nowIso();
+          this._persistAndNotify(job, "activity");
+        }
+        break;
+      }
+
+      case "error": {
+        const errMsg = params.error?.message || "Codex reported an error.";
+        job.error = errMsg;
+        this._appendActivity(job, {
+          type: "error",
+          summary: truncateText(errMsg, 160)
+        });
+        job.updatedAt = nowIso();
+        this._persistAndNotify(job, "activity");
+        break;
+      }
+
+      case "turn/completed": {
+        const turnStatus = params.turn?.status || "completed";
+        const turnErr = params.turn?.error?.message || null;
+        this._rejectPendingQuestion(job.id, new Error("Turn completed before question was answered."));
+        job.pendingQuestion = null;
+
+        if (job._cancelRequested || turnStatus === "interrupted") {
+          job.status = "cancelled";
+        } else if (turnStatus === "failed") {
+          job.status = "failed";
+          job.error = turnErr || job.error || "Codex turn failed.";
+        } else {
+          job.status = "completed";
+        }
+
+        job.completedAt = nowIso();
+        job.updatedAt = job.completedAt;
+        this._appendActivity(job, {
+          type: "turn_completed",
+          summary: `Turn ${job.status}`
+        });
+        this._persistAndNotify(job, "done");
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  _rejectPendingQuestion(jobId, err) {
+    const entry = this.pendingQuestionResolvers.get(jobId);
+    if (!entry) return;
+    this.pendingQuestionResolvers.delete(jobId);
+    entry.reject(err);
+  }
+
+  resolveJob(jobIdOrName) {
+    if (!jobIdOrName) return null;
+    if (this.jobs.has(jobIdOrName)) return this.jobs.get(jobIdOrName);
+
+    // Match by workerName (case-insensitive, newest first)
+    const target = String(jobIdOrName).trim().toLowerCase();
+    const matches = [...this.jobs.values()]
+      .filter(j => j.workerName?.toLowerCase() === target || j.threadId === jobIdOrName)
+      .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    if (matches.length > 0) return matches[0];
+
+    // Try loading from disk
+    const loaded = this.store.loadJob(jobIdOrName);
+    if (loaded) {
+      this.jobs.set(loaded.id, loaded);
+      return loaded;
+    }
+    return null;
+  }
+
+  async listModels() {
+    if (this.modelsCache && Date.now() - this.modelsCache.fetchedAt < 60_000) {
+      return this.modelsCache.data;
+    }
+    const client = await this.ensureClient();
+    const res = await client.request("model/list", { limit: 50 });
+    const models = (res?.data || []).map(m => ({
+      id: m.id,
+      displayName: m.displayName || m.id,
+      isDefault: Boolean(m.isDefault),
+      efforts: (m.supportedReasoningEfforts || []).map(e => e.reasoningEffort)
+    }));
+    const payload = {
+      models,
+      roles: Object.values(BUILTIN_ROLES)
+    };
+    this.modelsCache = { fetchedAt: Date.now(), data: payload };
+    return payload;
+  }
+
+  async startTask({
+    prompt,
+    cwd,
+    role = null,
+    model = null,
+    effort = null,
+    sandbox = null,
+    name = null,
+    developerInstructions = null,
+    enableAskParent = true,
+    roundtableRoomId = null,
+    roundtableMember = null
+  }) {
+    if (typeof prompt !== "string" || !prompt.trim()) {
+      throw new Error("`prompt` must be a non-empty string.");
+    }
+    const resolvedCwd = path.resolve(cwd || process.cwd());
+    if (!fs.existsSync(resolvedCwd)) {
+      throw new Error(`Working directory does not exist: ${resolvedCwd}`);
+    }
+
+    let roundtableBinding = null;
+    let effectiveRole = role;
+    let effectiveEffort = effort;
+    let effectiveName = name;
+    let memberInstructions = null;
+
+    if (roundtableRoomId || roundtableMember) {
+      if (!roundtableRoomId || !roundtableMember) {
+        throw new Error("Both `roundtableRoomId` and `roundtableMember` must be provided together.");
+      }
+      const room = this.forum.loadRoom(roundtableRoomId);
+      if (!room) throw new Error(`Roundtable room not found: ${roundtableRoomId}`);
+      const member = room.members.find(m => m.name === roundtableMember);
+      if (!member) {
+        throw new Error(`Member "${roundtableMember}" is not seated in room ${roundtableRoomId}.`);
+      }
+      roundtableBinding = { roomId: room.roomId, memberName: member.name };
+      if (!effectiveRole) effectiveRole = member.role;
+      if (!effectiveEffort) effectiveEffort = member.effort;
+      if (!effectiveName) effectiveName = member.name;
+      memberInstructions = buildMemberSystemInstructions(room.roomId, member);
+    }
+
+    const profile = resolveDispatchProfile({ role: effectiveRole, model, effort: effectiveEffort, sandbox });
+    const jobId = `job_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
+    const workerName = this.nameAllocator.allocate(effectiveName);
+
+    if (enableAskParent || roundtableBinding) {
+      await this.ensureIpcServer();
+    }
+    const client = await this.ensureClient();
+
+    const job = {
+      id: jobId,
+      workerName,
+      kind: roundtableBinding ? "roundtable" : "task",
+      roundtable: roundtableBinding,
+      status: "queued",
+      role: profile.role,
+      model: profile.model,
+      effort: profile.effort,
+      sandbox: profile.sandbox,
+      cwd: resolvedCwd,
+      prompt: prompt.trim(),
+      threadId: null,
+      turnId: null,
+      turnCount: 1,
+      summary: null,
+      error: null,
+      pendingQuestion: null,
+      answeredQuestions: [],
+      steers: [],
+      commandsRan: [],
+      touchedFiles: [],
+      usage: null,
+      activity: [],
+      startedAt: nowIso(),
+      updatedAt: nowIso(),
+      completedAt: null,
+      reportDeliveredAt: null,
+      endingNoticedAt: null
+    };
+    this.jobs.set(job.id, job);
+    if (roundtableBinding) {
+      this.forum.linkMemberJob(roundtableBinding.roomId, roundtableBinding.memberName, job.id);
+    }
+    this._persistAndNotify(job, "created");
+
+    const devParts = [WORKER_DEVELOPER_INSTRUCTIONS, memberInstructions, developerInstructions].filter(Boolean);
+    const devInstructions = devParts.join("\n\n");
+
+    const config =
+      enableAskParent || roundtableBinding
+        ? this._buildParentBridgeConfig(job.id, null, roundtableBinding)
+        : undefined;
+
+    try {
+      const threadRes = await client.request("thread/start", {
+        cwd: resolvedCwd,
+        model: profile.model,
+        sandbox: profile.sandbox,
+        approvalPolicy: "never",
+        developerInstructions: devInstructions,
+        ...(config && Object.keys(config).length ? { config } : {})
+      });
+
+      const threadId = threadRes?.thread?.id;
+      if (!threadId) {
+        throw new Error("codex thread/start returned no thread ID.");
+      }
+
+      job.threadId = threadId;
+      job.status = "running";
+      job.updatedAt = nowIso();
+      this.loadedThreads.add(threadId);
+      this.threadToJob.set(threadId, job.id);
+      this._appendActivity(job, {
+        type: "started",
+        summary: `Started ${workerName} (${profile.model}/${profile.effort}, ${profile.sandbox})`
+      });
+      this._persistAndNotify(job, "started");
+
+      const turnRes = await client.request("turn/start", {
+        threadId,
+        cwd: resolvedCwd,
+        model: profile.model,
+        effort: profile.effort,
+        approvalPolicy: "never",
+        input: [{ type: "text", text: prompt.trim(), text_elements: [] }]
+      });
+
+      if (turnRes?.turn?.id) {
+        job.turnId = turnRes.turn.id;
+        job.updatedAt = nowIso();
+        this._persistAndNotify(job, "activity");
+      }
+
+      return buildReportV2(job);
+    } catch (err) {
+      job.status = "failed";
+      job.error = err?.message || "Failed to start Codex task.";
+      job.completedAt = nowIso();
+      job.updatedAt = job.completedAt;
+      this._persistAndNotify(job, "done");
+      throw err;
+    }
+  }
+
+  async continueTask({ jobId, prompt, model = null, effort = null, sandbox = null }) {
+    if (typeof prompt !== "string" || !prompt.trim()) {
+      throw new Error("`prompt` must be a non-empty string.");
+    }
+    const job = this.resolveJob(jobId);
+    if (!job) {
+      throw new Error(`Worker/job not found: ${jobId}`);
+    }
+    if (!job.threadId) {
+      throw new Error(`Job ${job.id} (${job.workerName}) has no recorded threadId to continue.`);
+    }
+    if (job.status === "running" || job.status === "queued" || job.status === "needs_answer") {
+      throw new Error(
+        `Job ${job.id} (${job.workerName}) is currently "${job.status}". Use codex_steer for running turns or codex_answer for pending questions.`
+      );
+    }
+
+    await this.ensureIpcServer();
+    const client = await this.ensureClient();
+
+    const nextModel = model?.trim() || job.model;
+    const nextEffort = effort?.trim() || job.effort;
+    const nextSandbox = sandbox || job.sandbox || "workspace-write";
+
+    // Snapshot previous cumulative token usage as baseline for this new turn
+    if (job._lastTotalUsage) {
+      job._usageBaseline = { ...job._lastTotalUsage };
+    }
+
+    job.status = "running";
+    job.model = nextModel;
+    job.effort = nextEffort;
+    job.sandbox = nextSandbox;
+    job.turnCount = (job.turnCount || 1) + 1;
+    job.turnId = null;
+    job.error = null;
+    job.summary = null;
+    job.pendingQuestion = null;
+    job.completedAt = null;
+    job.reportDeliveredAt = null;
+    job.endingNoticedAt = null;
+    job._cancelRequested = false;
+    job.startedAt = nowIso();
+    job.updatedAt = job.startedAt;
+    this.threadToJob.set(job.threadId, job.id);
+
+    this._appendActivity(job, {
+      type: "continued",
+      turnNumber: job.turnCount,
+      prompt: truncateText(prompt.trim(), 4000),
+      summary: `Turn ${job.turnCount}: ${truncateText(prompt.trim(), 120)}`
+    });
+    this._persistAndNotify(job, "started");
+
+    try {
+      if (!this.loadedThreads.has(job.threadId)) {
+        const config = this._buildParentBridgeConfig(job.id, job.threadId, job.roundtable || null);
+        await client.request("thread/resume", {
+          threadId: job.threadId,
+          cwd: job.cwd,
+          model: nextModel,
+          sandbox: nextSandbox,
+          approvalPolicy: "never",
+          ...(Object.keys(config).length ? { config } : {})
+        });
+        this.loadedThreads.add(job.threadId);
+      }
+
+      const turnRes = await client.request("turn/start", {
+        threadId: job.threadId,
+        cwd: job.cwd,
+        model: nextModel,
+        effort: nextEffort,
+        approvalPolicy: "never",
+        input: [{ type: "text", text: prompt.trim(), text_elements: [] }]
+      });
+
+      if (turnRes?.turn?.id) {
+        job.turnId = turnRes.turn.id;
+        job.updatedAt = nowIso();
+        this._persistAndNotify(job, "activity");
+      }
+
+      return buildReportV2(job);
+    } catch (err) {
+      job.status = "failed";
+      job.error = err?.message || "Failed to continue Codex thread.";
+      job.completedAt = nowIso();
+      job.updatedAt = job.completedAt;
+      this._persistAndNotify(job, "done");
+      throw err;
+    }
+  }
+
+  async waitJob({ jobId, timeoutSec = DEFAULT_WAIT_SEC, includeDetails = false }) {
+    const job = this.resolveJob(jobId);
+    if (!job) {
+      throw new Error(`Worker/job not found: ${jobId}`);
+    }
+
+    const boundedTimeoutMs = Math.max(1, Math.min(MAX_WAIT_SEC, Number(timeoutSec) || DEFAULT_WAIT_SEC)) * 1000;
+
+    const isReadyToReturn = j =>
+      j.status === "completed" ||
+      j.status === "failed" ||
+      j.status === "cancelled" ||
+      j.status === "needs_answer";
+
+    if (!isReadyToReturn(job)) {
+      await new Promise(resolve => {
+        const onEvent = ({ job: updated }) => {
+          if (isReadyToReturn(updated)) {
+            cleanup();
+            resolve();
+          }
+        };
+        const timer = setTimeout(() => {
+          cleanup();
+          resolve();
+        }, boundedTimeoutMs);
+        timer.unref?.();
+
+        const cleanup = () => {
+          clearTimeout(timer);
+          this.off(`job:${job.id}`, onEvent);
+        };
+
+        this.on(`job:${job.id}`, onEvent);
+      });
+    }
+
+    if (job.status === "completed" || job.status === "failed" || job.status === "cancelled") {
+      job.reportDeliveredAt = job.reportDeliveredAt || nowIso();
+      this.store.saveJob(job);
+    }
+
+    return buildReportV2(job, { includeDetails });
+  }
+
+  async steerJob({ jobId, message }) {
+    if (typeof message !== "string" || !message.trim()) {
+      throw new Error("`message` must be a non-empty string.");
+    }
+    const job = this.resolveJob(jobId);
+    if (!job) {
+      throw new Error(`Worker/job not found: ${jobId}`);
+    }
+    if (job.status === "needs_answer") {
+      throw new Error(
+        `Worker ${job.workerName} is waiting on question ${job.pendingQuestion?.id}. Answer it with codex_answer first.`
+      );
+    }
+    if (job.status !== "running" || !job.threadId || !job.turnId) {
+      throw new Error(
+        `Worker ${job.workerName} is not in an active steerable turn (status: ${job.status}). Use codex_continue to start a new turn.`
+      );
+    }
+
+    const client = await this.ensureClient();
+    await client.request("turn/steer", {
+      threadId: job.threadId,
+      expectedTurnId: job.turnId,
+      input: [{ type: "text", text: message.trim(), text_elements: [] }]
+    });
+
+    if (!Array.isArray(job.steers)) job.steers = [];
+    job.steers.push({ ts: nowIso(), message: message.trim() });
+    this._appendActivity(job, {
+      type: "steer",
+      summary: `Steered mid-turn: ${truncateText(message.trim(), 120)}`
+    });
+    job.updatedAt = nowIso();
+    this._persistAndNotify(job, "activity");
+
+    return {
+      ok: true,
+      jobId: job.id,
+      worker: job.workerName,
+      threadId: job.threadId,
+      turnId: job.turnId,
+      status: job.status
+    };
+  }
+
+  async answerQuestion({ jobId, questionId, answer }) {
+    if (typeof answer !== "string" || !answer.trim()) {
+      throw new Error("`answer` must be a non-empty string.");
+    }
+    const job = this.resolveJob(jobId);
+    if (!job) {
+      throw new Error(`Worker/job not found: ${jobId}`);
+    }
+    if (job.status !== "needs_answer" || !job.pendingQuestion) {
+      throw new Error(`Worker ${job.workerName} (${job.id}) has no pending question (status: ${job.status}).`);
+    }
+    if (questionId && job.pendingQuestion.id !== questionId) {
+      throw new Error(
+        `Question ID mismatch: expected "${job.pendingQuestion.id}", received "${questionId}". Refusing stale answer.`
+      );
+    }
+
+    const resolver = this.pendingQuestionResolvers.get(job.id);
+    if (!resolver) {
+      throw new Error(`Pending question "${job.pendingQuestion.id}" no longer has an active waiting bridge.`);
+    }
+
+    const answered = {
+      ...job.pendingQuestion,
+      answer: answer.trim(),
+      answeredAt: nowIso()
+    };
+
+    this.pendingQuestionResolvers.delete(job.id);
+    job.pendingQuestion = null;
+    job.status = "running";
+    if (!Array.isArray(job.answeredQuestions)) job.answeredQuestions = [];
+    job.answeredQuestions.push(answered);
+    this._appendActivity(job, {
+      type: "answer",
+      questionId: answered.id,
+      answer: answered.answer,
+      summary: `Parent answered (${answered.id}): ${truncateText(answered.answer, 120)}`
+    });
+    job.updatedAt = nowIso();
+    this._persistAndNotify(job, "activity");
+
+    resolver.resolve(answered.answer);
+
+    return {
+      ok: true,
+      jobId: job.id,
+      worker: job.workerName,
+      questionId: answered.id,
+      status: job.status
+    };
+  }
+
+  async startReview({
+    cwd,
+    mode = "adversarial",
+    scope = "auto",
+    base = null,
+    commit = null,
+    focus = "",
+    model = null,
+    effort = null,
+    name = null
+  }) {
+    const resolvedCwd = path.resolve(cwd || process.cwd());
+    const targetInfo = resolveReviewTarget(resolvedCwd, { scope, base, commit });
+
+    const profile = resolveDispatchProfile({
+      role: mode === "adversarial" ? "verify" : "review",
+      model,
+      effort,
+      sandbox: "read-only"
+    });
+
+    if (mode === "adversarial" || (focus && focus.trim())) {
+      const prompt = buildAdversarialReviewPrompt(targetInfo, focus);
+      const report = await this.startTask({
+        prompt,
+        cwd: targetInfo.repoRoot,
+        role: null,
+        model: profile.model,
+        effort: profile.effort,
+        sandbox: "read-only",
+        name: name || "Reviewer",
+        enableAskParent: false
+      });
+      const job = this.jobs.get(report.jobId);
+      if (job) {
+        job.kind = "adversarial-review";
+        this._persistAndNotify(job, "activity");
+      }
+      return buildReportV2(job || report);
+    }
+
+    // Native Codex read-only review via `review/start`
+    const jobId = `rev_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
+    const workerName = this.nameAllocator.allocate(name || "Reviewer");
+    const client = await this.ensureClient();
+
+    const job = {
+      id: jobId,
+      workerName,
+      kind: "review",
+      status: "queued",
+      role: "review",
+      model: profile.model,
+      effort: profile.effort,
+      sandbox: "read-only",
+      cwd: targetInfo.repoRoot,
+      prompt: `Native read-only Codex review (${targetInfo.scope}${targetInfo.base ? ` vs ${targetInfo.base}` : ""})`,
+      threadId: null,
+      turnId: null,
+      turnCount: 1,
+      summary: null,
+      error: null,
+      pendingQuestion: null,
+      answeredQuestions: [],
+      steers: [],
+      commandsRan: [],
+      touchedFiles: [],
+      usage: null,
+      activity: [],
+      startedAt: nowIso(),
+      updatedAt: nowIso(),
+      completedAt: null,
+      reportDeliveredAt: null,
+      endingNoticedAt: null
+    };
+    this.jobs.set(job.id, job);
+    this._persistAndNotify(job, "created");
+
+    try {
+      const threadRes = await client.request("thread/start", {
+        cwd: targetInfo.repoRoot,
+        model: profile.model,
+        sandbox: "read-only",
+        approvalPolicy: "never"
+      });
+      const threadId = threadRes?.thread?.id;
+      if (!threadId) throw new Error("codex thread/start returned no thread ID for review.");
+
+      job.threadId = threadId;
+      job.status = "running";
+      job.updatedAt = nowIso();
+      this.loadedThreads.add(threadId);
+      this.threadToJob.set(threadId, job.id);
+      this._appendActivity(job, {
+        type: "started",
+        summary: `Started read-only review (${targetInfo.scope})`
+      });
+      this._persistAndNotify(job, "started");
+
+      const revRes = await client.request("review/start", {
+        threadId,
+        target: targetInfo.codexTarget
+      });
+      if (revRes?.turn?.id) {
+        job.turnId = revRes.turn.id;
+        job.updatedAt = nowIso();
+        this._persistAndNotify(job, "activity");
+      }
+
+      return buildReportV2(job);
+    } catch (err) {
+      job.status = "failed";
+      job.error = err?.message || "Failed to start Codex review.";
+      job.completedAt = nowIso();
+      job.updatedAt = job.completedAt;
+      this._persistAndNotify(job, "done");
+      throw err;
+    }
+  }
+
+  async cancelJob({ jobId }) {
+    const job = this.resolveJob(jobId);
+    if (!job) {
+      throw new Error(`Worker/job not found: ${jobId}`);
+    }
+    if (job.status === "completed" || job.status === "failed" || job.status === "cancelled") {
+      return {
+        ok: true,
+        alreadyTerminal: true,
+        jobId: job.id,
+        worker: job.workerName,
+        status: job.status
+      };
+    }
+
+    job._cancelRequested = true;
+    this._rejectPendingQuestion(job.id, new Error("Job cancelled by parent."));
+    job.pendingQuestion = null;
+
+    let interruptSent = false;
+    if (this.client && !this.client.closed && job.threadId && job.turnId) {
+      try {
+        await this.client.request(
+          "turn/interrupt",
+          { threadId: job.threadId, turnId: job.turnId },
+          { timeoutMs: 8000 }
+        );
+        interruptSent = true;
+      } catch {
+        // Still mark cancelled locally below
+      }
+    }
+
+    job.status = "cancelled";
+    job.completedAt = nowIso();
+    job.updatedAt = job.completedAt;
+    this._appendActivity(job, {
+      type: "cancelled",
+      summary: interruptSent ? "Cancelled (turn/interrupt confirmed)" : "Cancelled"
+    });
+    this._persistAndNotify(job, "done");
+
+    return {
+      ok: true,
+      jobId: job.id,
+      worker: job.workerName,
+      status: job.status,
+      interruptSent
+    };
+  }
+
+  getStatus({ jobId = null, includeDetails = false, cwd = null } = {}) {
+    if (jobId) {
+      const job = this.resolveJob(jobId);
+      if (!job) throw new Error(`Worker/job not found: ${jobId}`);
+      if (job.status === "completed" || job.status === "failed" || job.status === "cancelled") {
+        job.reportDeliveredAt = job.reportDeliveredAt || nowIso();
+        this.store.saveJob(job);
+      }
+      return {
+        mode: "single",
+        report: buildReportV2(job, { includeDetails })
+      };
+    }
+
+    const index = this.store.listIndex();
+    const normCwd = cwd ? path.resolve(cwd) : null;
+    const filtered = normCwd ? index.filter(j => !j.cwd || path.resolve(j.cwd) === normCwd) : index;
+    return {
+      mode: "list",
+      counts: {
+        running: filtered.filter(j => j.status === "running" || j.status === "queued").length,
+        needsAnswer: filtered.filter(j => j.status === "needs_answer").length,
+        completed: filtered.filter(j => j.status === "completed").length,
+        failed: filtered.filter(j => j.status === "failed").length,
+        cancelled: filtered.filter(j => j.status === "cancelled").length
+      },
+      jobs: filtered.slice(0, 30)
+    };
+  }
+
+  getLiveState() {
+    const index = this.store.listIndex();
+    const jobsById = new Map();
+    const jobs = index.slice(0, 40).map(summary => {
+      const full = this.jobs.get(summary.id) || this.store.loadJob(summary.id);
+      if (full) jobsById.set(full.id, full);
+      if (!full) return summary;
+      return {
+        ...summary,
+        roundtable: full.roundtable ?? null,
+        prompt: truncateText(full.prompt || "", 4000),
+        commandsRan: (full.commandsRan || []).slice(-40),
+        touchedFiles: (full.touchedFiles || []).slice(-50),
+        activity: (full.activity || []).slice(-80),
+        answeredQuestions: (full.answeredQuestions || []).slice(-20),
+        steers: (full.steers || []).slice(-20)
+      };
+    });
+
+    const rooms = this.forum.getLiveRooms(jobsById);
+
+    return {
+      updatedAt: nowIso(),
+      dataDir: this.dataDir,
+      counts: {
+        running: jobs.filter(j => j.status === "running" || j.status === "queued").length,
+        needsAnswer: jobs.filter(j => j.status === "needs_answer").length,
+        openRooms: rooms.filter(r => r.status === "open").length,
+        total: jobs.length
+      },
+      jobs,
+      rooms,
+      journal: this.store.getJournal().slice(0, 25)
+    };
+  }
+
+  async shutdown() {
+    for (const jobId of [...this.pendingQuestionResolvers.keys()]) {
+      this._rejectPendingQuestion(jobId, new Error("Server shutting down."));
+    }
+    if (this.client) {
+      await this.client.close();
+      this.client = null;
+    }
+    if (this.ipcServer) {
+      await new Promise(resolve => this.ipcServer.close(() => resolve()));
+      this.ipcServer = null;
+    }
+    if (this.ipcSocketPath) {
+      try {
+        fs.unlinkSync(this.ipcSocketPath);
+      } catch {
+        // ignore
+      }
+      this.ipcSocketPath = null;
+    }
+  }
+}

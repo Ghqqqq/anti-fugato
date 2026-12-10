@@ -1,0 +1,794 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+
+import { CodexRuntime } from "./lib/codex-runtime.mjs";
+import { CERTAINTY_LABELS, EVENT_KINDS, formatForumReadText } from "./lib/forum.mjs";
+import { formatReportText } from "./lib/report.mjs";
+import { ROLE_IDS, VALID_SANDBOXES } from "./lib/roles.mjs";
+import { INTENSITY_IDS, PERSONA_IDS } from "./lib/roundtable-personas.mjs";
+
+const LIVE_APP_URI = "ui://anti-fugato/live.html";
+const LIVE_APP_MIME = "text/html;profile=mcp-app";
+const BUNDLED_LIVE_HTML_PATH = fileURLToPath(new URL("./live-app.html", import.meta.url));
+const DEV_LIVE_HTML_PATH = fileURLToPath(new URL("./dist/live-app.html", import.meta.url));
+
+function resolveLiveHtmlPath() {
+  if (fs.existsSync(BUNDLED_LIVE_HTML_PATH)) return BUNDLED_LIVE_HTML_PATH;
+  return DEV_LIVE_HTML_PATH;
+}
+
+function parseCliArgs(argv) {
+  const opts = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg.startsWith("--data-dir=")) {
+      opts.dataDir = arg.slice("--data-dir=".length);
+    } else if (arg === "--data-dir" && argv[i + 1]) {
+      opts.dataDir = argv[++i];
+    } else if (arg.startsWith("--codex-bin=")) {
+      opts.codexBin = arg.slice("--codex-bin=".length);
+    } else if (arg === "--codex-bin" && argv[i + 1]) {
+      opts.codexBin = argv[++i];
+    } else if (arg.startsWith("--codex-home=")) {
+      opts.codexHome = arg.slice("--codex-home=".length);
+    }
+  }
+  return opts;
+}
+
+function readLiveAppHtml() {
+  const overridePath = process.env.ANTI_FUGATO_LIVE_HTML;
+  const target = overridePath ? path.resolve(overridePath) : resolveLiveHtmlPath();
+  if (fs.existsSync(target)) {
+    return fs.readFileSync(target, "utf8");
+  }
+  return `<!doctype html><html><body style="font-family:system-ui;padding:16px"><h3>Anti-Fugato Live UI not built</h3><p>Run <code>npm run build:ui</code> in the plugin directory.</p></body></html>`;
+}
+
+function toolOk(text, structuredContent = undefined) {
+  return {
+    content: [{ type: "text", text }],
+    ...(structuredContent !== undefined ? { structuredContent } : {})
+  };
+}
+
+function toolErr(err) {
+  const message = err instanceof Error ? err.message : String(err);
+  return {
+    isError: true,
+    content: [{ type: "text", text: `Error: ${message}` }]
+  };
+}
+
+export function createAntiFugatoServer(options = {}) {
+  const runtime = new CodexRuntime(options);
+  const server = new McpServer(
+    { name: "anti-fugato", version: "0.1.0" },
+    { capabilities: { tools: {}, resources: {} } }
+  );
+
+  // ---------------------------------------------------------------------------
+  // MCP App Resource: Live Codex Side Pane (zero model token cost)
+  // ---------------------------------------------------------------------------
+  server.registerResource(
+    "codex-live-app",
+    LIVE_APP_URI,
+    {
+      title: "Anti-Fugato Codex Live Pane",
+      description: "Read/interactive live side pane for Codex workers, observed commands, touched files, pending ask_parent questions, and run journal.",
+      mimeType: LIVE_APP_MIME,
+      _meta: {
+        ui: { prefersBorder: false }
+      }
+    },
+    async uri => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: LIVE_APP_MIME,
+          text: readLiveAppHtml(),
+          _meta: {
+            ui: { prefersBorder: false }
+          }
+        }
+      ]
+    })
+  );
+
+  // ---------------------------------------------------------------------------
+  // Model-visible Tools
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    "codex_start",
+    {
+      title: "Start Codex Worker",
+      description:
+        "Start a bounded OpenAI Codex worker on a fresh Codex thread. Supports role presets, sandboxes (read-only / workspace-write / danger-full-access), mid-turn ask_parent questions, and optional waitSec for single-call synchronous completion on quick tasks.",
+      inputSchema: {
+        prompt: z.string().min(1).describe("Bounded assignment brief with context, owned scope, and acceptance criteria."),
+        cwd: z.string().optional().describe("Absolute working directory for Codex (defaults to current workspace)."),
+        role: z.enum(ROLE_IDS).optional().describe("Optional role preset selecting Codex model, effort, and default sandbox."),
+        model: z.string().optional().describe("Explicit Codex model override (e.g., gpt-6.2-sol, gpt-6.2-astra)."),
+        effort: z.string().optional().describe("Explicit reasoning effort override (low, medium, high, xhigh, max)."),
+        sandbox: z.enum(VALID_SANDBOXES).optional().describe("Codex sandbox mode: read-only, workspace-write, or danger-full-access."),
+        name: z.string().optional().describe("Optional readable worker name (defaults to an auto-assigned scientist name)."),
+        waitSec: z
+          .number()
+          .min(0)
+          .max(120)
+          .optional()
+          .describe("Optional seconds to wait immediately after starting (0 = return immediately; up to 120s)."),
+        enableAskParent: z
+          .boolean()
+          .optional()
+          .describe("Expose ask_parent MCP tool to Codex so it can pause and ask questions mid-turn (default: true)."),
+        roundtableRoomId: z
+          .string()
+          .optional()
+          .describe("Optional Roundtable roomId to bind this Codex worker to (injects forum_read & forum_post tools)."),
+        roundtableMember: z
+          .enum(PERSONA_IDS)
+          .optional()
+          .describe("Seated persona name in the bound Roundtable room (e.g., conjecturer, critic, improver, steward, integrator, calibrator).")
+      }
+    },
+    async args => {
+      try {
+        let report = await runtime.startTask(args);
+        if (args.waitSec && args.waitSec > 0) {
+          report = await runtime.waitJob({ jobId: report.jobId, timeoutSec: args.waitSec });
+        }
+        return toolOk(formatReportText(report), report);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "codex_wait",
+    {
+      title: "Wait for Codex Worker",
+      description:
+        "Event-driven wait for a running Codex worker. Returns immediately when the worker finishes, fails, cancels, or pauses with an ask_parent question (`needs_answer`), or returns a progress update after timeoutSec (default 45s, max 120s).",
+      inputSchema: {
+        jobId: z.string().min(1).describe("Job ID, worker name, or thread ID returned by codex_start / codex_review."),
+        timeoutSec: z.number().min(1).max(120).optional().describe("Max seconds to wait before returning progress (default: 45, max: 120)."),
+        includeDetails: z.boolean().optional().describe("Include full command output snippets and extended activity log.")
+      }
+    },
+    async args => {
+      try {
+        const report = await runtime.waitJob(args);
+        return toolOk(formatReportText(report), report);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "codex_continue",
+    {
+      title: "Continue Codex Thread",
+      description:
+        "Send a follow-up prompt or rework assignment on an existing Codex worker's thread, preserving its full prior context.",
+      inputSchema: {
+        jobId: z.string().min(1).describe("Existing job ID, worker name, or thread ID."),
+        prompt: z.string().min(1).describe("Follow-up brief, review feedback, or rework instructions."),
+        model: z.string().optional().describe("Optional model override for this turn."),
+        effort: z.string().optional().describe("Optional reasoning effort override for this turn."),
+        sandbox: z.enum(VALID_SANDBOXES).optional().describe("Optional sandbox override."),
+        waitSec: z.number().min(0).max(120).optional().describe("Optional seconds to wait immediately after dispatching (default: 0).")
+      }
+    },
+    async args => {
+      try {
+        let report = await runtime.continueTask(args);
+        if (args.waitSec && args.waitSec > 0) {
+          report = await runtime.waitJob({ jobId: report.jobId, timeoutSec: args.waitSec });
+        }
+        return toolOk(formatReportText(report), report);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "codex_steer",
+    {
+      title: "Steer Running Codex Worker",
+      description:
+        "Send mid-turn steering guidance directly into a currently running Codex turn (via Codex `turn/steer`) without interrupting or losing context.",
+      inputSchema: {
+        jobId: z.string().min(1).describe("Active job ID or worker name."),
+        message: z.string().min(1).describe("Steering note or correction to inject into the active turn.")
+      }
+    },
+    async args => {
+      try {
+        const res = await runtime.steerJob(args);
+        return toolOk(
+          `Steered **${res.worker}** (\`${res.jobId}\`, turn \`${res.turnId}\`) mid-turn.`,
+          res
+        );
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "codex_answer",
+    {
+      title: "Answer Codex Worker Question",
+      description:
+        "Answer a pending `ask_parent` question from a Codex worker so it unblocks and continues the exact same turn.",
+      inputSchema: {
+        jobId: z.string().min(1).describe("Job ID or worker name."),
+        questionId: z.string().min(1).describe("Exact pending questionId from the `needs_answer` report."),
+        answer: z.string().min(1).describe("Concise, direct answer or decision for the worker."),
+        waitSec: z
+          .number()
+          .min(0)
+          .max(120)
+          .optional()
+          .describe("Optional seconds to keep waiting after delivering the answer (default: 0).")
+      }
+    },
+    async args => {
+      try {
+        const res = await runtime.answerQuestion(args);
+        if (args.waitSec && args.waitSec > 0) {
+          const report = await runtime.waitJob({ jobId: res.jobId, timeoutSec: args.waitSec });
+          return toolOk(formatReportText(report), report);
+        }
+        return toolOk(
+          `Delivered answer for \`${res.questionId}\` to **${res.worker}** (\`${res.jobId}\`). Worker resumed in the same turn.`,
+          res
+        );
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "codex_review",
+    {
+      title: "Run Read-Only Codex Review",
+      description:
+        "Run a strictly read-only Codex code review (native or adversarial) of uncommitted changes, branch diff against a base branch, or a specific commit.",
+      inputSchema: {
+        cwd: z.string().optional().describe("Path inside the target Git repository."),
+        mode: z.enum(["adversarial", "native"]).optional().describe("Review mode: `adversarial` challenges assumptions/risks (default); `native` runs Codex built-in review."),
+        scope: z.enum(["auto", "working-tree", "branch", "commit"]).optional().describe("Diff scope (default: auto — dirty working tree if present, otherwise branch vs default base)."),
+        base: z.string().optional().describe("Base branch/ref for branch scope (e.g., main)."),
+        commit: z.string().optional().describe("Specific commit SHA when scope is commit."),
+        focus: z.string().optional().describe("Optional focus question or areas to scrutinize."),
+        model: z.string().optional().describe("Optional Codex model override."),
+        effort: z.string().optional().describe("Optional reasoning effort override."),
+        name: z.string().optional().describe("Optional worker name."),
+        waitSec: z.number().min(0).max(120).optional().describe("Optional seconds to wait immediately (default: 0).")
+      }
+    },
+    async args => {
+      try {
+        let report = await runtime.startReview(args);
+        if (args.waitSec && args.waitSec > 0) {
+          report = await runtime.waitJob({ jobId: report.jobId, timeoutSec: args.waitSec });
+        }
+        return toolOk(formatReportText(report), report);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "codex_status",
+    {
+      title: "Inspect Codex Worker Status & Evidence",
+      description:
+        "List recent/active Codex workers or inspect one worker's full Evidence-First Report v2 (commandsRan, touchedFiles, pendingQuestion, summary, token usage).",
+      inputSchema: {
+        jobId: z.string().optional().describe("Optional job ID, worker name, or thread ID to inspect in detail."),
+        includeDetails: z.boolean().optional().describe("Include command output snippets and extended activity log."),
+        cwd: z.string().optional().describe("Optional workspace filter when listing jobs.")
+      }
+    },
+    async args => {
+      try {
+        const res = runtime.getStatus(args);
+        if (res.mode === "single") {
+          return toolOk(formatReportText(res.report), res.report);
+        }
+        const lines = [
+          `Codex workers: ${res.counts.running} running, ${res.counts.needsAnswer} needs_answer, ${res.counts.completed} completed, ${res.counts.failed} failed, ${res.counts.cancelled} cancelled.`
+        ];
+        if (res.jobs.length === 0) {
+          lines.push("No Codex workers recorded yet.");
+        } else {
+          lines.push("");
+          for (const j of res.jobs.slice(0, 15)) {
+            const q = j.hasPendingQuestion ? ` · ⚠ asks(${j.pendingQuestion.id})` : "";
+            const files = j.touchedFileCount ? ` · ${j.touchedFileCount} files` : "";
+            const cmds = j.commandCount ? ` · ${j.commandCount} cmds` : "";
+            lines.push(`- **${j.workerName}** (\`${j.id}\`) [${j.status}] ${j.model ?? ""}/${j.effort ?? ""}${cmds}${files}${q}`);
+          }
+        }
+        return toolOk(lines.join("\n"), res);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "codex_cancel",
+    {
+      title: "Cancel Codex Worker",
+      description: "Interrupt and stop an active Codex worker cleanly (preserves its thread and any edits already made).",
+      inputSchema: {
+        jobId: z.string().min(1).describe("Job ID or worker name to cancel.")
+      }
+    },
+    async args => {
+      try {
+        const res = await runtime.cancelJob(args);
+        return toolOk(
+          `Worker **${res.worker}** (\`${res.jobId}\`) is \`${res.status}\`${res.interruptSent ? " (turn/interrupt confirmed)" : ""}.`,
+          res
+        );
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "codex_models",
+    {
+      title: "List Codex Models & Role Presets",
+      description: "Query live advertised models from the local Codex CLI and display Anti-Fugato's built-in role routing table.",
+      inputSchema: {}
+    },
+    async () => {
+      try {
+        const data = await runtime.listModels();
+        const lines = ["### Advertised Codex Models"];
+        for (const m of data.models) {
+          lines.push(`- \`${m.id}\`${m.isDefault ? " *(default)*" : ""} — efforts: ${m.efforts.join(", ") || "default"}`);
+        }
+        lines.push("", "### Role Presets");
+        for (const r of data.roles) {
+          lines.push(`- \`${r.id}\`: \`${r.model}\` / \`${r.effort}\` (${r.defaultSandbox}) — ${r.description}`);
+        }
+        return toolOk(lines.join("\n"), data);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "codex_journal",
+    {
+      title: "Read or Append Run Journal",
+      description:
+        "Persist goals, acceptance criteria, and evidence-based verdicts across context compaction in a lightweight Run Journal.",
+      inputSchema: {
+        action: z.enum(["list", "add"]).describe("Whether to list recent journal entries or append a new one."),
+        cwd: z.string().optional().describe("Workspace directory to scope journal entries."),
+        type: z.enum(["goal", "verdict", "decision", "note"]).optional().describe("Entry category when action=add."),
+        title: z.string().optional().describe("Short title when action=add."),
+        body: z.string().optional().describe("Detailed criteria, evidence, or verdict notes when action=add."),
+        jobIds: z.array(z.string()).optional().describe("Linked Codex job IDs."),
+        verdict: z.enum(["accepted", "reworked", "rejected", "pending"]).optional().describe("Acceptance verdict when type=verdict.")
+      }
+    },
+    async args => {
+      try {
+        if (args.action === "add") {
+          if (!args.title && !args.body) {
+            throw new Error("Provide `title` or `body` when action=add.");
+          }
+          const entry = runtime.store.appendJournalEntry(args);
+          return toolOk(`Recorded journal entry \`${entry.id}\` (${entry.type}): ${entry.title || entry.body.slice(0, 80)}`, entry);
+        }
+        const entries = runtime.store.getJournal(args.cwd || null).slice(0, 20);
+        if (entries.length === 0) {
+          return toolOk("Run Journal is empty.", { entries: [] });
+        }
+        const lines = ["### Run Journal"];
+        for (const e of entries) {
+          const v = e.verdict ? ` [${e.verdict}]` : "";
+          const jobs = e.jobIds?.length ? ` (jobs: ${e.jobIds.join(", ")})` : "";
+          lines.push(`- **${e.title || e.type}** (${e.type}${v})${jobs} — ${e.createdAt}`);
+          if (e.body) lines.push(`  ${e.body.slice(0, 300)}`);
+        }
+        return toolOk(lines.join("\n"), { entries });
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Roundtable Forum Tools (shared by Chair, Gemini subagents, and Codex seats)
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    "forum_start",
+    {
+      title: "Start Roundtable Forum",
+      description:
+        "Create a new Anti-Fugato Roundtable room with sealed opening round and epistemic personas (conjecturer, critic, steward, improver, integrator, calibrator). Supports mixing Codex workers and Antigravity Gemini subagents in the same forum.",
+      inputSchema: {
+        goal: z.string().min(1).describe("Complete goal, constraints, and acceptance criteria for the roundtable."),
+        title: z.string().optional().describe("Optional short title for the room."),
+        cwd: z.string().optional().describe("Workspace directory for this roundtable."),
+        intensity: z.enum(INTENSITY_IDS).optional().describe("Roster preset: light (2), standard (3, default), deep (5), or full (6)."),
+        roles: z.array(z.enum(PERSONA_IDS)).optional().describe("Optional explicit subset of personas overriding intensity."),
+        seats: z
+          .record(z.enum(PERSONA_IDS), z.enum(["codex", "antigravity"]))
+          .optional()
+          .describe("Optional per-persona backend assignment (defaults to codex; assign 'antigravity' for Gemini subagent seats).")
+      }
+    },
+    async args => {
+      try {
+        const room = runtime.forum.createRoom(args);
+        const lines = [
+          `Created Roundtable **\`${room.roomId}\`** (${room.intensity}) — ${room.title}`,
+          "",
+          "### Seated Personas (Sealed Opening Round)",
+          ...room.members.map(
+            m => `- **${m.name}** (${m.title} / ${m.label}) · backend: \`${m.backend}\` · role: \`${m.role}\` (${m.effort})`
+          ),
+          "",
+          "**Next:** Dispatch each Codex seat with `codex_start(..., roundtableRoomId=\"" +
+            room.roomId +
+            "\", roundtableMember=\"<seat>\")` and each Antigravity seat via `invoke_subagent` calling `forum_read` / `forum_post(..., asMember=\"<seat>\")`. Open `codex_open_live(focusRoomId=\"" +
+            room.roomId +
+            "\")` to watch live."
+        ];
+        return toolOk(lines.join("\n"), room);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "forum_read",
+    {
+      title: "Read Roundtable Forum",
+      description:
+        "Read posts from a Roundtable forum. Omit `asMember` to read as Chair (full visibility); pass `asMember` for a seated member (enforces sealed opening round until that member submits their first record).",
+      inputSchema: {
+        roomId: z.string().min(1).describe("Roundtable room ID (rt-...)."),
+        asMember: z.enum(PERSONA_IDS).optional().describe("Optional member identity (omit to read as Chair)."),
+        after: z.number().int().min(0).optional().describe("Only return posts with seq > after."),
+        thread: z.number().int().min(1).optional().describe("Filter to a specific thread root seq."),
+        kind: z.enum(EVENT_KINDS).optional().describe("Filter by post kind."),
+        limit: z.number().int().min(1).max(200).optional().describe("Max posts to return (default 50).")
+      }
+    },
+    async args => {
+      try {
+        const res = runtime.forum.read({
+          roomId: args.roomId,
+          viewerKind: args.asMember ? "member" : "chair",
+          viewerName: args.asMember || "chair",
+          after: args.after,
+          thread: args.thread,
+          kind: args.kind,
+          limit: args.limit
+        });
+        return toolOk(formatForumReadText(res), res);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "forum_post",
+    {
+      title: "Post to Roundtable Forum",
+      description:
+        "Append a structured post to a Roundtable forum. Omit `asMember` to post as Chair (required for `decision`); pass `asMember` for a seated member (first post marks `first record` and unseals peer visibility).",
+      inputSchema: {
+        roomId: z.string().min(1).describe("Roundtable room ID (rt-...)."),
+        kind: z.enum(EVENT_KINDS).describe("Post kind: idea, finding, question, request, intent, candidate, or decision (chair-only)."),
+        body: z.string().min(1).max(4000).describe("Post content (information gain only: observations, falsified assumptions, candidates, or decisions)."),
+        title: z.string().max(160).optional().describe("Short one-line headline shown in the collapsed forum index."),
+        asMember: z.enum(PERSONA_IDS).optional().describe("Seated member identity (omit to post as Chair)."),
+        replyTo: z.number().int().min(1).optional().describe("Post seq being directly replied to."),
+        thread: z.number().int().min(1).optional().describe("Thread root seq."),
+        label: z.enum(CERTAINTY_LABELS).optional().describe("Certainty label: hypothesis, draft, or observed."),
+        refs: z.array(z.string().max(512)).max(16).optional().describe("Checkable references (file:line, commit SHA, branch, or command)."),
+        mentions: z.array(z.string().max(64)).max(8).optional().describe("Mentioned seats or 'chair'.")
+      }
+    },
+    async args => {
+      try {
+        const res = runtime.forum.post({
+          roomId: args.roomId,
+          authorKind: args.asMember ? "member" : "chair",
+          authorName: args.asMember || "chair",
+          kind: args.kind,
+          title: args.title,
+          body: args.body,
+          replyTo: args.replyTo,
+          thread: args.thread,
+          label: args.label,
+          refs: args.refs,
+          mentions: args.mentions
+        });
+        return toolOk(
+          `Posted **#${res.post.seq}** (\`${res.post.kind}\`) by **${res.post.author.name}** in \`${args.roomId}\`${res.post.initial ? " *(first record — peer posts unsealed)*" : ""}.`,
+          res.post
+        );
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "forum_close",
+    {
+      title: "Close Roundtable Forum",
+      description: "Close an open Roundtable room and optionally append the chair's final acceptance decision.",
+      inputSchema: {
+        roomId: z.string().min(1).describe("Roundtable room ID (rt-...)."),
+        decisionTitle: z.string().max(160).optional().describe("Headline for the closing chair decision."),
+        decisionBody: z.string().max(4000).optional().describe("Accepted candidate, supporting evidence, rejected alternatives, and remaining dissent."),
+        refs: z.array(z.string().max(512)).max(16).optional().describe("Supporting references.")
+      }
+    },
+    async args => {
+      try {
+        const res = runtime.forum.closeRoom(args);
+        return toolOk(
+          `Closed Roundtable \`${res.room.roomId}\`${res.decisionPost ? ` with closing decision #${res.decisionPost.seq}` : ""}.`,
+          res
+        );
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // MCP App Entrypoint Tool (opens / refreshes the Codex Live side pane)
+  // ---------------------------------------------------------------------------
+  server.registerTool(
+    "codex_open_live",
+    {
+      title: "Codex Live",
+      description:
+        "Open or refresh the interactive Codex Live side pane showing the shared Workers + Roundtables timeline, real-time commands, touched files, pending ask_parent questions, roundtable forum threads, token usage, and run journal at zero model token cost.",
+      inputSchema: {
+        focusJobId: z.string().optional().describe("Optional job ID or worker name to pre-select in the live pane."),
+        focusRoomId: z.string().optional().describe("Optional roundtable room ID to pre-select in the live pane.")
+      },
+      _meta: {
+        ui: { resourceUri: LIVE_APP_URI },
+        "com.google.antigravity/ui": {
+          entrypoints: [
+            { type: "aux_pane", title: "Codex Live" },
+            { type: "global", title: "Codex Live" }
+          ]
+        }
+      }
+    },
+    async args => {
+      const state = runtime.getLiveState();
+      const summary = `Codex Live opened (${state.counts.running} running, ${state.counts.needsAnswer} waiting for answer, ${state.counts.openRooms} open roundtables, ${state.counts.total} workers).`;
+      return toolOk(summary, {
+        ...state,
+        focusJobId: args?.focusJobId ?? null,
+        focusRoomId: args?.focusRoomId ?? null
+      });
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // App-only Tools (hidden from model, zero model token cost)
+  // ---------------------------------------------------------------------------
+  const APP_ONLY_META = { ui: { visibility: ["app"] } };
+
+  server.registerTool(
+    "app_poll_state",
+    {
+      title: "Poll Codex Live State",
+      description: "App-only poll endpoint for the Codex Live MCP App.",
+      inputSchema: {},
+      _meta: APP_ONLY_META
+    },
+    async () => {
+      const state = runtime.getLiveState();
+      return toolOk("ok", state);
+    }
+  );
+
+  server.registerTool(
+    "app_answer_question",
+    {
+      title: "Answer Question From Live Pane",
+      description: "App-only tool allowing the user to answer a pending ask_parent question directly from Codex Live.",
+      inputSchema: {
+        jobId: z.string().min(1),
+        questionId: z.string().min(1),
+        answer: z.string().min(1)
+      },
+      _meta: APP_ONLY_META
+    },
+    async args => {
+      try {
+        const res = await runtime.answerQuestion(args);
+        return toolOk("answered", res);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "app_steer_worker",
+    {
+      title: "Steer Worker From Live Pane",
+      description: "App-only tool allowing the user to send mid-turn steering from Codex Live.",
+      inputSchema: {
+        jobId: z.string().min(1),
+        message: z.string().min(1)
+      },
+      _meta: APP_ONLY_META
+    },
+    async args => {
+      try {
+        const res = await runtime.steerJob(args);
+        return toolOk("steered", res);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "app_continue_worker",
+    {
+      title: "Continue Worker Thread From Live Pane",
+      description: "App-only tool allowing the user to send a follow-up prompt on a completed Codex thread from Codex Live.",
+      inputSchema: {
+        jobId: z.string().min(1),
+        prompt: z.string().min(1)
+      },
+      _meta: APP_ONLY_META
+    },
+    async args => {
+      try {
+        const res = await runtime.continueTask(args);
+        return toolOk("continued", res);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "app_cancel_worker",
+    {
+      title: "Cancel Worker From Live Pane",
+      description: "App-only tool allowing the user to cancel an active Codex worker from Codex Live.",
+      inputSchema: {
+        jobId: z.string().min(1)
+      },
+      _meta: APP_ONLY_META
+    },
+    async args => {
+      try {
+        const res = await runtime.cancelJob(args);
+        return toolOk("cancelled", res);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "app_forum_post",
+    {
+      title: "Post Chair Decision or Note From Live Pane",
+      description: "App-only tool allowing the user (Chair) to post a decision, question, or comment in a Roundtable directly from Codex Live.",
+      inputSchema: {
+        roomId: z.string().min(1),
+        kind: z.enum(EVENT_KINDS),
+        title: z.string().max(160).optional(),
+        body: z.string().min(1).max(4000),
+        replyTo: z.number().int().min(1).optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async args => {
+      try {
+        const res = runtime.forum.post({
+          roomId: args.roomId,
+          authorKind: "chair",
+          authorName: "chair",
+          kind: args.kind,
+          title: args.title,
+          body: args.body,
+          replyTo: args.replyTo
+        });
+        return toolOk("posted", res.post);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "app_forum_close",
+    {
+      title: "Close Roundtable From Live Pane",
+      description: "App-only tool allowing the user (Chair) to close a Roundtable room from Codex Live.",
+      inputSchema: {
+        roomId: z.string().min(1),
+        decisionBody: z.string().max(4000).optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async args => {
+      try {
+        const res = runtime.forum.closeRoom(args);
+        return toolOk("closed", res);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  return { server, runtime };
+}
+
+// Run over stdio when executed directly (resolve symlinks for symlinked plugin installs)
+function isDirectExecution() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (isDirectExecution()) {
+  const cliOpts = parseCliArgs(process.argv.slice(2));
+  const { server, runtime } = createAntiFugatoServer(cliOpts);
+
+  const shutdown = async () => {
+    try {
+      await runtime.shutdown();
+    } catch {
+      // ignore
+    }
+    process.exit(0);
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+  process.stdin.once("end", shutdown);
+
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="accentA" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="accentB" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="104" height="104" rx="24" fill="url(#bg)" stroke="#334155" stroke-width="2.5"/>
+  <!-- Stave lines (fugato motif) -->
+  <g stroke="#475569" stroke-width="1.5" opacity="0.55">
+    <line x1="26" y1="42" x2="102" y2="42"/>
+    <line x1="26" y1="56" x2="102" y2="56"/>
+    <line x1="26" y1="70" x2="102" y2="70"/>
+    <line x1="26" y1="84" x2="102" y2="84"/>
+  </g>
+  <!-- Entering voices (staggered polyphonic bars) -->
+  <rect x="28" y="36" width="44" height="10" rx="5" fill="url(#accentA)"/>
+  <rect x="42" y="51" width="48" height="10" rx="5" fill="url(#accentB)"/>
+  <rect x="34" y="66" width="54" height="10" rx="5" fill="url(#accentA)" opacity="0.88"/>
+  <rect x="52" y="81" width="38" height="10" rx="5" fill="url(#accentB)" opacity="0.92"/>
+  <!-- Final double barline -->
+  <line x1="94" y1="34" x2="94" y2="94" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round"/>
+  <line x1="100" y1="34" x2="100" y2="94" stroke="#F8FAFC" stroke-width="4" stroke-linecap="round"/>
+</svg>
