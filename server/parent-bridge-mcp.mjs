@@ -7,6 +7,7 @@
 import net from "node:net";
 import process from "node:process";
 import { createJsonLineReader } from "./lib/app-server-client.mjs";
+import { VERSION } from "./lib/version.mjs";
 
 const ipcSocketPath = process.env.ANTI_FUGATO_IPC_SOCKET;
 const ipcToken = process.env.ANTI_FUGATO_IPC_TOKEN;
@@ -171,7 +172,7 @@ async function handleRequest(msg) {
       result: {
         protocolVersion: params?.protocolVersion || "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "anti_fugato_parent", version: "0.2.0" }
+        serverInfo: { name: "anti_fugato_parent", version: VERSION }
       }
     });
   }

@@ -7239,12 +7239,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs7, exportName) {
+    function addFormats(ajv, list, fs8, exportName) {
       var _a;
       var _b;
       (_a = (_b = ajv.opts.code).formats) !== null && _a !== void 0 ? _a : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs7[f]);
+        ajv.addFormat(f, fs8[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -7253,7 +7253,7 @@ var require_dist = __commonJS({
 });
 
 // server/index.mjs
-import fs6 from "node:fs";
+import fs7 from "node:fs";
 import path6 from "node:path";
 import process5 from "node:process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -21570,7 +21570,7 @@ var StdioServerTransport = class {
 // server/lib/codex-runtime.mjs
 import crypto3 from "node:crypto";
 import { EventEmitter } from "node:events";
-import fs5 from "node:fs";
+import fs6 from "node:fs";
 import net from "node:net";
 import os2 from "node:os";
 import path5 from "node:path";
@@ -21579,10 +21579,23 @@ import { fileURLToPath } from "node:url";
 
 // server/lib/app-server-client.mjs
 import { spawn } from "node:child_process";
-import fs from "node:fs";
+import fs2 from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process3 from "node:process";
+
+// server/lib/version.mjs
+import fs from "node:fs";
+function readVersion() {
+  try {
+    return JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version || "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+var VERSION = readVersion();
+
+// server/lib/app-server-client.mjs
 var MAX_INBOUND_FRAME_BYTES = 64 * 1024 * 1024;
 var MAX_STDERR_BYTES = 64 * 1024;
 function resolveCodexBinary(configured) {
@@ -21596,14 +21609,14 @@ function resolveCodexBinary(configured) {
   for (const dir of pathDirs) {
     const p = path.join(dir, "codex");
     try {
-      fs.accessSync(p, fs.constants.X_OK);
+      fs2.accessSync(p, fs2.constants.X_OK);
       return p;
     } catch {
     }
   }
   for (const p of candidates) {
     try {
-      fs.accessSync(p, fs.constants.X_OK);
+      fs2.accessSync(p, fs2.constants.X_OK);
       return p;
     } catch {
     }
@@ -21659,7 +21672,7 @@ var CodexAppServerClient = class {
     this.clientInfo = options.clientInfo || {
       name: "anti-fugato",
       title: "Anti-Fugato (Antigravity Codex Plugin)",
-      version: "0.1.0"
+      version: VERSION
     };
     this.onNotification = options.onNotification || null;
     this.onServerRequest = options.onServerRequest || null;
@@ -21862,7 +21875,7 @@ ${this.stderr.slice(-MAX_STDERR_BYTES)}`;
 
 // server/lib/forum.mjs
 import crypto2 from "node:crypto";
-import fs3 from "node:fs";
+import fs4 from "node:fs";
 import path3 from "node:path";
 
 // server/lib/report.mjs
@@ -22147,25 +22160,25 @@ function buildMemberSystemInstructions(roomId, member) {
 }
 
 // server/lib/state-store.mjs
-import fs2 from "node:fs";
+import fs3 from "node:fs";
 import path2 from "node:path";
 import crypto from "node:crypto";
 var MAX_INDEX_JOBS = 200;
 var MAX_ACTIVITY_ENTRIES = 500;
 var MAX_JOURNAL_ENTRIES = 100;
 function ensureDir(dirPath) {
-  fs2.mkdirSync(dirPath, { recursive: true });
+  fs3.mkdirSync(dirPath, { recursive: true });
 }
 function atomicWriteJson(filePath, data) {
   ensureDir(path2.dirname(filePath));
   const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
-  fs2.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
+  fs3.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
 `, { encoding: "utf8", mode: 384 });
-  fs2.renameSync(tmpPath, filePath);
+  fs3.renameSync(tmpPath, filePath);
 }
 function safeReadJson(filePath, fallback = null) {
   try {
-    const raw = fs2.readFileSync(filePath, "utf8");
+    const raw = fs3.readFileSync(filePath, "utf8");
     return JSON.parse(raw);
   } catch {
     return fallback;
@@ -22383,7 +22396,7 @@ var ForumStore = class {
     };
     ensureDir(this.roomDir(roomId));
     atomicWriteJson(this.roomMetaPath(roomId), room);
-    fs3.writeFileSync(this.roomEventsPath(roomId), "", { encoding: "utf8", mode: 384 });
+    fs4.writeFileSync(this.roomEventsPath(roomId), "", { encoding: "utf8", mode: 384 });
     return room;
   }
   loadRoom(roomId) {
@@ -22398,7 +22411,7 @@ var ForumStore = class {
   listRooms(cwd = null) {
     let entries;
     try {
-      entries = fs3.readdirSync(this.roomsDir, { withFileTypes: true });
+      entries = fs4.readdirSync(this.roomsDir, { withFileTypes: true });
     } catch {
       return [];
     }
@@ -22422,7 +22435,7 @@ var ForumStore = class {
     const file = this.roomEventsPath(roomId);
     let raw = "";
     try {
-      raw = fs3.readFileSync(file, "utf8");
+      raw = fs4.readFileSync(file, "utf8");
     } catch {
       return [];
     }
@@ -22539,7 +22552,7 @@ var ForumStore = class {
       refs: cleanRefs,
       mentions: cleanMentions
     };
-    fs3.appendFileSync(this.roomEventsPath(roomId), `${JSON.stringify(post)}
+    fs4.appendFileSync(this.roomEventsPath(roomId), `${JSON.stringify(post)}
 `, { encoding: "utf8", mode: 384 });
     room.nextSeq = seq + 1;
     if (member && isInitial) {
@@ -22715,7 +22728,7 @@ function formatForumReadText(result) {
 
 // server/lib/git-review.mjs
 import { execFileSync } from "node:child_process";
-import fs4 from "node:fs";
+import fs5 from "node:fs";
 import path4 from "node:path";
 var MAX_GIT_OUTPUT_BYTES = 4 * 1024 * 1024;
 var MAX_UNTRACKED_FILE_BYTES = 24 * 1024;
@@ -22851,7 +22864,7 @@ function buildAdversarialReviewPrompt(targetInfo, focus = "") {
         }
         const abs = path4.join(repoRoot, rel);
         try {
-          const st = fs4.lstatSync(abs);
+          const st = fs5.lstatSync(abs);
           if (st.isSymbolicLink()) {
             untrackedLines.push(`- \`${rel}\` (symlink, not inlined)`);
           } else if (st.isFile()) {
@@ -23083,7 +23096,7 @@ function resolveDispatchProfile({ role, model, effort, sandbox, env = process.en
 // server/lib/codex-runtime.mjs
 var BUNDLED_BRIDGE_SCRIPT = fileURLToPath(new URL("./parent-bridge-mcp.mjs", import.meta.url));
 var DEV_BRIDGE_SCRIPT = fileURLToPath(new URL("../parent-bridge-mcp.mjs", import.meta.url));
-var PARENT_BRIDGE_SCRIPT = fs5.existsSync(BUNDLED_BRIDGE_SCRIPT) ? BUNDLED_BRIDGE_SCRIPT : DEV_BRIDGE_SCRIPT;
+var PARENT_BRIDGE_SCRIPT = fs6.existsSync(BUNDLED_BRIDGE_SCRIPT) ? BUNDLED_BRIDGE_SCRIPT : DEV_BRIDGE_SCRIPT;
 var PARENT_BRIDGE_SERVER = "anti_fugato_parent";
 var MAX_WAIT_SEC = 120;
 var DEFAULT_WAIT_SEC = 45;
@@ -23147,10 +23160,10 @@ var CodexRuntime = class extends EventEmitter {
   async ensureIpcServer() {
     if (this.ipcServer) return this.ipcSocketPath;
     const sockDir = path5.join(os2.tmpdir(), "anti-fugato-ipc");
-    fs5.mkdirSync(sockDir, { recursive: true, mode: 448 });
+    fs6.mkdirSync(sockDir, { recursive: true, mode: 448 });
     const sockPath = path5.join(sockDir, `af-${process4.pid}-${crypto3.randomBytes(4).toString("hex")}.sock`);
     try {
-      fs5.unlinkSync(sockPath);
+      fs6.unlinkSync(sockPath);
     } catch {
     }
     await new Promise((resolve, reject) => {
@@ -23158,7 +23171,7 @@ var CodexRuntime = class extends EventEmitter {
       server.once("error", reject);
       server.listen(sockPath, () => {
         try {
-          fs5.chmodSync(sockPath, 384);
+          fs6.chmodSync(sockPath, 384);
         } catch {
         }
         this.ipcServer = server;
@@ -23717,7 +23730,7 @@ var CodexRuntime = class extends EventEmitter {
       throw new Error("`prompt` must be a non-empty string.");
     }
     const resolvedCwd = path5.resolve(cwd || process4.cwd());
-    if (!fs5.existsSync(resolvedCwd)) {
+    if (!fs6.existsSync(resolvedCwd)) {
       throw new Error(`Working directory does not exist: ${resolvedCwd}`);
     }
     let roundtableBinding = null;
@@ -24266,7 +24279,7 @@ var CodexRuntime = class extends EventEmitter {
     }
     if (this.ipcSocketPath) {
       try {
-        fs5.unlinkSync(this.ipcSocketPath);
+        fs6.unlinkSync(this.ipcSocketPath);
       } catch {
       }
       this.ipcSocketPath = null;
@@ -24280,7 +24293,7 @@ var LIVE_APP_MIME = "text/html;profile=mcp-app";
 var BUNDLED_LIVE_HTML_PATH = fileURLToPath2(new URL("./live-app.html", import.meta.url));
 var DEV_LIVE_HTML_PATH = fileURLToPath2(new URL("./dist/live-app.html", import.meta.url));
 function resolveLiveHtmlPath() {
-  if (fs6.existsSync(BUNDLED_LIVE_HTML_PATH)) return BUNDLED_LIVE_HTML_PATH;
+  if (fs7.existsSync(BUNDLED_LIVE_HTML_PATH)) return BUNDLED_LIVE_HTML_PATH;
   return DEV_LIVE_HTML_PATH;
 }
 function parseCliArgs(argv) {
@@ -24304,8 +24317,8 @@ function parseCliArgs(argv) {
 function readLiveAppHtml() {
   const overridePath = process5.env.ANTI_FUGATO_LIVE_HTML;
   const target = overridePath ? path6.resolve(overridePath) : resolveLiveHtmlPath();
-  if (fs6.existsSync(target)) {
-    return fs6.readFileSync(target, "utf8");
+  if (fs7.existsSync(target)) {
+    return fs7.readFileSync(target, "utf8");
   }
   return `<!doctype html><html><body style="font-family:system-ui;padding:16px"><h3>Anti-Fugato Live UI not built</h3><p>Run <code>npm run build:ui</code> in the plugin directory.</p></body></html>`;
 }
@@ -24325,7 +24338,7 @@ function toolErr(err) {
 function createAntiFugatoServer(options = {}) {
   const runtime = new CodexRuntime(options);
   const server = new McpServer(
-    { name: "anti-fugato", version: "0.1.0" },
+    { name: "anti-fugato", version: VERSION },
     { capabilities: { tools: {}, resources: {} } }
   );
   server.registerResource(
@@ -24941,7 +24954,7 @@ function createAntiFugatoServer(options = {}) {
 function isDirectExecution() {
   if (!process5.argv[1]) return false;
   try {
-    return fs6.realpathSync(process5.argv[1]) === fs6.realpathSync(fileURLToPath2(import.meta.url));
+    return fs7.realpathSync(process5.argv[1]) === fs7.realpathSync(fileURLToPath2(import.meta.url));
   } catch {
     return path6.resolve(process5.argv[1]) === fileURLToPath2(import.meta.url);
   }

@@ -1,9 +1,9 @@
 {
   "name": "anti-fugato",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Anti-Fugato: native-subagent-grade OpenAI Codex delegation, evidence-first reporting, mid-turn Q&A/steering, and a live MCP App side pane for Antigravity.",
+  "description": "Anti-Fugato: run OpenAI Codex workers and cross-model roundtables inside Google Antigravity, with evidence-first reports and the Codex Live side pane.",
   "license": "Apache-2.0",
   "engines": {
     "node": ">=18.18.0"
@@ -12,9 +12,11 @@
     "build:ui": "node server/ui/build-ui.mjs",
     "build:server": "node server/build-server.mjs",
     "build": "npm run build:ui && npm run build:server",
-    "test": "node --test tests/runtime.test.mjs tests/forum.test.mjs tests/mcp-server.test.mjs tests/hook.test.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "preview": "npm run build:ui && node server/ui/preview/build-preview.mjs",
+    "test": "node --test tests/runtime.test.mjs tests/forum.test.mjs tests/mcp-server.test.mjs tests/hook.test.mjs tests/ui-logic.test.mjs",
     "test:live": "node --test tests/live-codex.test.mjs",
-    "verify": "npm run build && npm test"
+    "verify": "npm run typecheck && npm run build && npm test"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.1",
@@ -22,6 +24,8 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/ext-apps": "^1.0.1",
-    "esbuild": "^0.25.0"
+    "esbuild": "^0.25.0",
+    "preact": "^10.29.8",
+    "typescript": "^6.0.3"
   }
 }

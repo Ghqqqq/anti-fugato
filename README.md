@@ -1,36 +1,61 @@
 # Anti-Fugato
 
-**Native-subagent-grade OpenAI Codex orchestration, cross-model Roundtables (圆桌会议), evidence-first reporting, mid-turn Q&A/steering, and a zero-token Obsidian Score live side pane for Google Antigravity.**
+**Run OpenAI Codex workers from inside Google Antigravity, and watch them work.**
 
-Inspired by [Fugato](https://github.com/Ghqqqq/fugato) (which brings Codex & Gemini workers into Claude Code), **Anti-Fugato** reverses the host and strips away everything Antigravity already handles natively (multi-agent parallel execution, workspace isolation, reactive wakeup), focusing cleanly on what Antigravity actually needs:
+Antigravity's agent plans the work, writes a bounded brief for each Codex worker and
+checks what the worker actually ran before accepting anything. Workers can stop
+mid-turn to ask a question, take steering while they run, and sit in a roundtable
+with Antigravity's own Gemini subagents. Everything shows up live in **Codex Live**,
+a side pane that costs no model tokens.
 
-- **Native-subagent ergonomics (`codex-worker`)**: Dispatch OpenAI Codex through Antigravity's own `invoke_subagent` (with `Workspace: "share"` / `"branch"` isolation) and converse over `send_message` (answer mid-turn questions, steer running turns, or send rework follow-ups on the exact same Codex thread).
-- **Direct Codex `app-server` MCP Server**: Persistent JSON-RPC connection, automatic thread resumption (`codex_continue`), mid-turn `turn/steer` (`codex_steer`), and read-only native/adversarial reviews (`codex_review`).
-- **Mid-turn `ask_parent` bridge**: Every Codex worker receives an injected `ask_parent` MCP tool backed by an authenticated local Unix-socket IPC channel. When Codex hits genuine ambiguity, it pauses in-turn, wakes Antigravity immediately, and resumes the exact same turn once answered.
-- **Cross-Model Roundtables (`forum_*`)**: Chair structured epistemic forums (`conjecturer`, `critic`, `steward`, `improver`, `integrator`, `calibrator`) mixing OpenAI Codex workers and Antigravity Gemini subagents in the same room — enforcing a **sealed opening round** (`first record` before peer visibility unseals), nested reply threads, checkable `file:line` references, and Chair-only `decision` records.
-- **Evidence over Claims (Report v2)**: Runtime-observed `evidence.commandsRan` (actual commands & exit codes) and `evidence.touchedFiles` are captured directly from Codex `app-server` notifications and strictly separated from Codex's self-reported prose.
-- **Codex Live MCP App (`aux_pane` & `global`)**: Self-contained interactive side pane (zero model token cost, Obsidian Score dark & Paper Score light themes) featuring a collapsible shared polyphonic timeline (**Score**) for Roundtables & Workers, interactive seat measure grid with click-to-worker drill-down, threaded 2-line Roundtable forum index with clickable file refs, inline `ask_parent` answers, mid-turn steering, Chair decision composer, and Run Journal.
-- **Zero-dependency install + isolated state**: Ships pre-bundled zero-dependency `server/dist/` artifacts so installing directly from GitHub works immediately without `npm install`. Reuses your local `codex` login (`~/.codex`) by default while keeping all Anti-Fugato state cleanly isolated in `${PLUGIN_DATA}` (override with `ANTI_FUGATO_CODEX_HOME`).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/codex-live-split-dark.png">
+  <img src="docs/assets/codex-live-split-light.png" alt="Codex Live in a wide pane: a list of workers on the left grouped into Needs you, Running and Recent; on the right the running worker Noether shows its messages, a failed and a re-running npm test, and two edited files with line counts, above a composer for steering it" width="100%">
+</picture>
 
----
+<a href="#install">Install</a> · <a href="#quick-start">Quick start</a> · <a href="#codex-live">Codex Live</a> · <a href="#workflows">Workflows</a> · <a href="#tools">Tools</a> · <a href="#development">Development</a> · <a href="CHANGELOG.md">Changelog</a>
 
-## Prerequisites
+> Anti-Fugato is the Antigravity counterpart of [Fugato](https://github.com/Ghqqqq/fugato),
+> which brings Codex and Gemini workers into Claude Code. It is early (0.x): the tool
+> surface is stable enough to use daily, but expect changes between minor versions.
 
-- **Google Antigravity** (App, CLI `agy`, or IDE)
-- **Node.js** `>= 18.18.0`
-- **OpenAI Codex CLI** (`codex`) with `app-server` support, signed in (`codex login status`)
+## Why
+
+- **Evidence over claims.** Every report separates what the runtime *observed*
+  (commands with exit codes, files with line counts, captured from Codex
+  `app-server` events) from what Codex *says* it did. Zero commands means nothing
+  was verified, and the report says so.
+- **Native ergonomics.** Dispatch a worker with Antigravity's own
+  `invoke_subagent` and talk to it with `send_message`: answer its questions,
+  steer it mid-turn, or send rework on the same Codex thread.
+- **Questions instead of guesses.** Each worker gets an `ask_parent` tool. When it
+  hits real ambiguity it pauses the turn, Antigravity (or you, from the pane)
+  answers, and the same turn resumes.
+- **Cross-model roundtables.** Codex workers and Gemini subagents share one forum
+  with a sealed opening round, so each seat commits to a view before reading the
+  others. Only the Chair records decisions.
+- **Nothing to install beyond the plugin.** The MCP server and the pane ship
+  pre-bundled in `server/dist/`, so a GitHub install works without `npm install`.
 
 ## Install
 
-### One-line install from GitHub (Recommended)
+Requirements:
+
+- Google Antigravity (app, IDE or the `agy` CLI)
+- Node.js 18.18 or newer
+- The OpenAI Codex CLI with `app-server` support, signed in (`codex login status`)
 
 ```bash
 agy plugin install https://github.com/Ghqqqq/anti-fugato
 ```
 
-No `npm install` or build step is required — the MCP server and Codex Live UI are pre-bundled under `server/dist/`.
+Workers count toward your Codex usage. By default Anti-Fugato reuses your
+existing Codex sign-in (`~/.codex`) and keeps its own jobs, roundtables and
+journal in the plugin's data directory. Set `ANTI_FUGATO_CODEX_HOME` to give
+workers a separate Codex home.
 
-### Local development install (symlink)
+<details>
+<summary>Install from a local checkout instead</summary>
 
 ```bash
 git clone https://github.com/Ghqqqq/anti-fugato.git
@@ -40,76 +65,157 @@ npm run verify
 ln -s "$(pwd)" ~/.gemini/config/plugins/anti-fugato
 ```
 
-Antigravity discovers `~/.gemini/config/plugins/anti-fugato` automatically.
+Antigravity picks up `~/.gemini/config/plugins/anti-fugato` on the next start.
+</details>
 
-### Optional Environment Variables
+## Quick start
 
-- `ANTI_FUGATO_CODEX_BIN`: Custom path to the `codex` binary (default: auto-resolved `codex`).
-- `ANTI_FUGATO_CODEX_HOME`: Optional isolated `CODEX_HOME` directory if you do not want to reuse `~/.codex`.
-- `ANTI_FUGATO_DEFAULT_MODEL` / `ANTI_FUGATO_DEFAULT_EFFORT`: Override default roleless Codex model/effort.
-- `ANTI_FUGATO_LIVE_HTML`: Point at a custom HTML file for fast UI iteration without rebuilding.
+Ask Antigravity in plain language. The bundled rules and skills tell it when to
+reach for Codex.
 
----
+- “Have Codex do an adversarial review of my uncommitted changes.”
+- “Pair with Codex to fix the failing tests, and show me the command evidence.”
+- “Start a roundtable with Codex and Gemini seats on whether we should move the cache to SQLite.”
+- “Open Codex Live.”
 
-## Architecture
+## Codex Live
+
+Codex Live is an MCP App that opens in Antigravity's side pane (or as a full
+tab). It polls the local server through app-only tools, so watching costs no
+model tokens.
+
+<table>
+  <tr>
+    <td width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/codex-live-overview-dark.png">
+        <img src="docs/assets/codex-live-overview-light.png" alt="Overview list: a worker waiting for an answer at the top, two running workers with their current commands, an open roundtable with its latest decision, and a finished review">
+      </picture>
+    </td>
+    <td width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/codex-live-question-dark.png">
+        <img src="docs/assets/codex-live-question-light.png" alt="A worker paused on a question with three suggested answers as buttons and an answer box below">
+      </picture>
+    </td>
+    <td width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/codex-live-roundtable-dark.png">
+        <img src="docs/assets/codex-live-roundtable-light.png" alt="A roundtable with its latest decision pinned on top, filter chips by post kind, and threaded posts from Codex and Gemini seats">
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td><b>Overview.</b> Workers that need you come first, then running work, roundtables and recent results.</td>
+    <td><b>Questions.</b> Answer with one click (or keys <kbd>1</kbd>–<kbd>9</kbd>); Codex resumes the same turn.</td>
+    <td><b>Roundtables.</b> Latest decision on top, threads below, and a Chair composer for decisions.</td>
+  </tr>
+</table>
+
+What you can do from the pane:
+
+| Where | What |
+| --- | --- |
+| Worker · Activity | Follow messages, commands (expand for output), file edits (expand for the diff, or open the file) |
+| Worker · Evidence | Every command with its exit code, every touched file with `+/-` counts, token usage, and the final report with Copy |
+| Worker · Brief | The original assignment, model, sandbox, thread and working directory |
+| Worker composer | Answer a pending question, steer a running turn, stop it, or follow up on a finished thread |
+| Roundtable | Filter posts by kind, reply to a post, post as Chair (the first line becomes the headline), close the room |
+| Journal | Goals, acceptance criteria and verdicts that survive context compaction |
+
+The pane follows Antigravity's light or dark theme and picks up host design
+tokens when the host provides them. Narrow panes use a list → detail flow
+(<kbd>Esc</kbd> goes back); from 720 px wide it switches to a split view.
+
+## Workflows
+
+The bundled skills cover the common shapes of work:
+
+| Skill | Use it for |
+| --- | --- |
+| `codex-pair` | One bounded task on one Codex thread: Antigravity sets criteria, Codex implements and tests, Antigravity checks the diff and evidence (up to two rework rounds) |
+| `codex-review` | Read-only native or adversarial review of the working tree or a branch diff |
+| `codex-duel` | Builder vs breaker: a Codex worker and an Antigravity subagent, refereed by the main agent |
+| `codex-roundtable` | A forum of up to six personas (`conjecturer`, `critic`, `improver`, `integrator`, `steward`, `calibrator`) mixing Codex and Gemini seats; intensities `light`, `standard`, `deep`, `full` |
+| `codex-orchestrate` | Several Codex workers and Antigravity subagents in parallel, with isolated workspaces for concurrent edits |
+
+To dispatch directly, use the `codex-worker` subagent:
 
 ```text
-Antigravity Main Agent (Gemini)
- ├── invoke_subagent("codex-worker", Workspace="share", Model="flash")
- │    └── Thin relay subagent -> send_message <-> anti-fugato MCP Server
- ├── Direct MCP tools (codex_*, forum_*, codex_open_live)
- ├── PreInvocation Hook (hooks/pre-invocation.mjs) -> alerts on pending Q&A / unreported endings
- └── MCP App Side Pane (ui://anti-fugato/live.html) -> zero-token Score + Roundtable + Worker Live UI
-          │
-          ▼
-   anti-fugato MCP Server (server/dist/index.mjs)
-    ├── CodexRuntime (JSON-RPC client <-> local `codex app-server`)
-    ├── ForumStore (${PLUGIN_DATA}/roundtables/<roomId>/{room.json,events.jsonl})
-    ├── Authenticated Unix-Socket IPC <-> parent-bridge-mcp.mjs (`ask_parent`, `forum_read`, `forum_post`)
-    └── Atomic StateStore (${PLUGIN_DATA}/jobs, index.json, journal.json)
+invoke_subagent(TypeName: "codex-worker", Workspace: "branch", Model: "flash",
+  Prompt: "CODEX: --role implement --effort high\nFix the rounding bug in src/money/round.ts ...")
 ```
 
----
+The first-line `CODEX:` header accepts `--role`, `--sandbox`, `--model`,
+`--effort`, `--name` and `--cwd`. Roles map to model and effort presets
+(`scan`, `implement`, `investigate`, `review`, `debug`, `architect`, `verify`,
+`judge`, `visual`, `high-stakes`); see `codex_models` for the live list.
 
-## Built-in Skills & MCP Tools
+## Tools
 
-### Skills
-
-- **`codex-pair`**: Bounded single-worker implementation + evidence-based acceptance (up to 2 rework rounds).
-- **`codex-review`**: Strictly read-only native or adversarial code review (auto working-tree or branch diff).
-- **`codex-duel`**: Cross-model Builder vs Breaker (Codex vs Antigravity native subagent) mediated by the main agent.
-- **`codex-roundtable`**: Cross-model Roundtable with 6 epistemic personas, sealed opening round, and shared forum mixing Codex & Antigravity Gemini seats.
-- **`codex-orchestrate`**: Parallel multi-worker orchestration combining Antigravity native subagents + `codex-worker`s.
-
-### Model-Visible MCP Tools
+The MCP server exposes these tools to the agent:
 
 | Tool | Purpose |
 | --- | --- |
-| `codex_start` | Start a bounded Codex worker (role presets, sandbox, optional `waitSec`, optional Roundtable seat binding) |
-| `codex_wait` | Event-driven wait; wakes immediately on completion or `needs_answer` |
-| `codex_continue` | Follow up or request rework on the exact same Codex thread |
-| `codex_steer` | Inject mid-turn guidance (`turn/steer`) into a running turn |
-| `codex_answer` | Answer a pending `ask_parent` question (`questionId`-pinned) |
-| `codex_review` | Run read-only `adversarial` or `native` Codex code review |
-| `codex_status` | List workers or fetch full Evidence-First Report v2 |
-| `codex_cancel` | Gracefully interrupt (`turn/interrupt`) an active worker |
-| `codex_models` | List live advertised Codex models and built-in role presets |
-| `codex_journal` | Persist goals, acceptance criteria, and verdicts across compaction |
-| `forum_start` | Open a Roundtable room with sealed opening round and persona roster |
-| `forum_read` | Read Roundtable posts (enforces sealed visibility for members; full view for Chair) |
-| `forum_post` | Post `idea`/`finding`/`question`/`request`/`intent`/`candidate`/`decision` entries |
-| `forum_close` | Close a Roundtable room with an optional closing Chair decision |
-| `codex_open_live` | Open / refresh the Codex Live MCP App side pane (Score + Roundtables + Workers + Journal) |
+| `codex_start` | Start a worker on a fresh thread (role preset, sandbox, optional `waitSec`, optional roundtable seat) |
+| `codex_wait` | Wait for progress; returns at once on completion or a pending question |
+| `codex_continue` | Follow up or request rework on the same thread |
+| `codex_steer` | Add guidance to a running turn |
+| `codex_answer` | Answer a pending `ask_parent` question |
+| `codex_review` | Read-only `native` or `adversarial` review |
+| `codex_status` | List workers or fetch one full evidence report |
+| `codex_cancel` | Interrupt an active worker |
+| `codex_models` | List available Codex models and role presets |
+| `codex_journal` | Record goals, criteria and verdicts that survive compaction |
+| `forum_start` / `forum_read` / `forum_post` / `forum_close` | Run a roundtable |
+| `codex_open_live` | Open or refresh Codex Live |
 
----
+A `PreInvocation` hook reminds the agent when a worker is waiting for an answer
+or finished without its report being picked up.
 
-## Development & Verification
+## How it works
+
+```text
+Antigravity agent (Gemini)
+ ├─ invoke_subagent("codex-worker") ── thin relay ──┐
+ ├─ MCP tools: codex_*, forum_*, codex_open_live ───┤
+ ├─ PreInvocation hook (pending questions, unread reports)
+ └─ Codex Live MCP App (ui://anti-fugato/live.html, app-only tools)
+                                                    │
+                                anti-fugato MCP server (server/dist/index.mjs)
+                                 ├─ CodexRuntime ── JSON-RPC ── codex app-server
+                                 ├─ ask_parent / forum bridge (authenticated local socket)
+                                 ├─ ForumStore  ${PLUGIN_DATA}/roundtables/<room>/
+                                 └─ StateStore  ${PLUGIN_DATA}/jobs, index.json, journal.json
+```
+
+## Configuration
+
+| Variable | Effect |
+| --- | --- |
+| `ANTI_FUGATO_CODEX_BIN` | Path to the `codex` binary (default: resolved from `PATH`) |
+| `ANTI_FUGATO_CODEX_HOME` | Separate `CODEX_HOME` for workers instead of `~/.codex` |
+| `ANTI_FUGATO_DEFAULT_MODEL` / `ANTI_FUGATO_DEFAULT_EFFORT` | Model and effort for dispatches without a role |
+| `ANTI_FUGATO_LIVE_HTML` | Serve a different Codex Live HTML file (for UI work without rebuilding the server) |
+
+## Development
 
 ```bash
-npm run verify      # Build Live UI + zero-dep server bundles + run all unit/integration tests
-npm run test:live   # End-to-end test against local `codex app-server`
+npm install
+npm run verify      # type-check the UI, build server/dist, run the tests
+npm run preview     # build Codex Live and a standalone preview page
+npm run test:live   # end-to-end against your local codex app-server
 agy plugin validate --strict .
 ```
+
+`npm run preview` writes `server/ui/preview/dist/preview.html`, which hosts the
+pane in a mock MCP Apps host with fixture data. Open it with
+`?state=overview|workers|ask|running|done|failed|roundtable|journal|empty` and
+`&theme=dark|light` to check every view without Antigravity or Codex.
+
+Codex Live lives in `server/ui/` (Preact, bundled with esbuild into one HTML
+file). `server/dist/` is committed so GitHub installs work; rebuild it with
+`npm run build` before committing.
 
 ## License
 

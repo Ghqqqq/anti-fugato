@@ -5,6 +5,17 @@ import { createRequire as __afCreateRequire } from "node:module"; const require 
 import net from "node:net";
 import process from "node:process";
 
+// server/lib/version.mjs
+import fs from "node:fs";
+function readVersion() {
+  try {
+    return JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version || "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+var VERSION = readVersion();
+
 // server/lib/app-server-client.mjs
 var MAX_INBOUND_FRAME_BYTES = 64 * 1024 * 1024;
 var MAX_STDERR_BYTES = 64 * 1024;
@@ -195,7 +206,7 @@ async function handleRequest(msg) {
       result: {
         protocolVersion: params?.protocolVersion || "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "anti_fugato_parent", version: "0.2.0" }
+        serverInfo: { name: "anti_fugato_parent", version: VERSION }
       }
     });
   }

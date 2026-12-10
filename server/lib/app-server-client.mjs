@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { VERSION } from "./version.mjs";
 
 const MAX_INBOUND_FRAME_BYTES = 64 * 1024 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
@@ -90,7 +91,7 @@ export class CodexAppServerClient {
     this.clientInfo = options.clientInfo || {
       name: "anti-fugato",
       title: "Anti-Fugato (Antigravity Codex Plugin)",
-      version: "0.1.0"
+      version: VERSION
     };
     this.onNotification = options.onNotification || null;
     this.onServerRequest = options.onServerRequest || null;

@@ -8,6 +8,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 import { CodexRuntime } from "./lib/codex-runtime.mjs";
+import { VERSION } from "./lib/version.mjs";
 import { CERTAINTY_LABELS, EVENT_KINDS, formatForumReadText } from "./lib/forum.mjs";
 import { formatReportText } from "./lib/report.mjs";
 import { ROLE_IDS, VALID_SANDBOXES } from "./lib/roles.mjs";
@@ -69,7 +70,7 @@ function toolErr(err) {
 export function createAntiFugatoServer(options = {}) {
   const runtime = new CodexRuntime(options);
   const server = new McpServer(
-    { name: "anti-fugato", version: "0.1.0" },
+    { name: "anti-fugato", version: VERSION },
     { capabilities: { tools: {}, resources: {} } }
   );
 

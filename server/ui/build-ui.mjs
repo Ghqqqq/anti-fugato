@@ -1,43 +1,45 @@
 #!/usr/bin/env node
+// Builds server/dist/live-app.html: one self-contained HTML file (inline CSS
+// and JS, no external requests) served as the Codex Live MCP App resource.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const entryPath = path.join(__dirname, "app.ts");
-const templatePath = path.join(__dirname, "template.html");
-const outDir = path.resolve(__dirname, "../dist");
+const here = path.dirname(fileURLToPath(import.meta.url));
+const outDir = path.resolve(here, "../dist");
 const outPath = path.join(outDir, "live-app.html");
+const { version } = JSON.parse(fs.readFileSync(path.resolve(here, "../../package.json"), "utf8"));
 
 const result = await esbuild.build({
-  entryPoints: [entryPath],
+  entryPoints: [path.join(here, "src/main.tsx")],
   bundle: true,
   format: "iife",
   platform: "browser",
   target: ["es2022"],
+  jsx: "automatic",
+  jsxImportSource: "preact",
   minify: true,
+  legalComments: "none",
+  define: { __AF_VERSION__: JSON.stringify(version) },
   write: false
 });
 
-const jsCode = result.outputFiles[0].text;
-// Escape </script> inside bundled JS to keep single-file HTML valid
-const safeJs = jsCode.replace(/<\/script/gi, "<\\/script");
+const js = result.outputFiles[0].text.replace(/<\/script/gi, "<\\/script");
+new Function(js); // fail the build on a bundle that doesn't parse
 
-// Validate JS parses cleanly before embedding
-new Function(safeJs);
+const css = (await esbuild.transform(fs.readFileSync(path.join(here, "styles.css"), "utf8"), { loader: "css", minify: true })).code;
 
-const template = fs.readFileSync(templatePath, "utf8");
-// IMPORTANT: Use a function replacer so `$&`, `$'`, and `` $` `` in minified JS are never expanded!
-const html = template.replace("<!-- INLINE_SCRIPT -->", () => `<script>${safeJs}</script>`);
+// Function replacers keep `$&`-style sequences in the bundle from expanding.
+const html = fs
+  .readFileSync(path.join(here, "template.html"), "utf8")
+  .replace("<!-- INLINE_STYLE -->", () => css.replace(/<\/style/gi, "<\\/style"))
+  .replace("<!-- INLINE_SCRIPT -->", () => `<script>${js}</script>`);
 
-if (html.includes("<!-- INLINE_SCRIPT -->")) {
-  throw new Error("Template placeholder <!-- INLINE_SCRIPT --> was not replaced.");
-}
-if ((html.match(/<!doctype/gi) || []).length !== 1) {
-  throw new Error("Corrupted HTML bundle: unexpected <!doctype count.");
+for (const marker of ["<!-- INLINE_STYLE -->", "<!-- INLINE_SCRIPT -->"]) {
+  if (html.includes(marker)) throw new Error(`Template marker ${marker} was not replaced.`);
 }
 
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(outPath, html, "utf8");
-console.log(`Built ${outPath} (${Buffer.byteLength(html, "utf8")} bytes)`);
+console.log(`Built ${outPath} (${(Buffer.byteLength(html, "utf8") / 1024).toFixed(0)} KiB)`);
