@@ -75,13 +75,17 @@ function toolErr(err) {
  */
 function instrumentHostDiagnostics(server, dataDir) {
   server.server.oninitialized = () => {
-    const client = server.server.getClientVersion?.() ?? null;
-    const capabilities = server.server.getClientCapabilities?.() ?? null;
-    recordHostDiagnostic(dataDir, "clients", `${client?.name}@${client?.version}|${process.pid}`, {
-      pid: process.pid,
-      clientInfo: describe(client),
-      capabilities: describe(capabilities)
-    });
+    try {
+      const client = describe(server.server.getClientVersion?.() ?? null);
+      const capabilities = describe(server.server.getClientCapabilities?.() ?? null);
+      recordHostDiagnostic(dataDir, "clients", JSON.stringify([client, process.pid]), {
+        pid: process.pid,
+        clientInfo: client,
+        capabilities
+      });
+    } catch {
+      // never affect initialization
+    }
   };
 
   const seen = new Map();
@@ -673,12 +677,17 @@ export function createAntiFugatoServer(options = {}) {
       _meta: APP_ONLY_META
     },
     async args => {
-      const ctx = args?.context || {};
-      recordHostDiagnostic(runtime.dataDir, "hostContexts", JSON.stringify(Object.keys(ctx).sort()) + JSON.stringify(describe(ctx)), {
-        pid: process.pid,
-        keys: Object.keys(ctx).sort(),
-        context: describe(ctx)
-      });
+      try {
+        const ctx = args?.context || {};
+        const context = describe(ctx);
+        recordHostDiagnostic(runtime.dataDir, "hostContexts", JSON.stringify(context), {
+          pid: process.pid,
+          keys: Object.keys(ctx).sort(),
+          context
+        });
+      } catch {
+        // diagnostics only
+      }
       return toolOk("ok");
     }
   );

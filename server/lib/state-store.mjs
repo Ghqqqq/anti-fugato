@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { performance } from "node:perf_hooks";
+import process from "node:process";
 
 const MAX_INDEX_JOBS = 200;
 const MAX_ACTIVITY_ENTRIES = 500;
@@ -19,51 +21,89 @@ export function atomicWriteJson(filePath, data) {
 
 const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 2_000;
+const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));
+const heldLocks = new Set();
 
 function sleepSync(ms) {
   Atomics.wait(sleepCell, 0, 0, ms);
 }
 
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+/** A lock is abandoned when its holder process is gone, or (holder unknown) it is old. */
+function lockAbandoned(lockPath, stat) {
+  let holder = NaN;
+  try {
+    holder = Number.parseInt(fs.readFileSync(lockPath, "utf8"), 10);
+  } catch {
+    // unreadable: fall back to age
+  }
+  if (Number.isInteger(holder) && holder > 0) return !pidAlive(holder) || Date.now() - stat.mtimeMs > LOCK_STALE_MS * 6;
+  return Date.now() - stat.mtimeMs > LOCK_STALE_MS;
+}
+
 /**
  * Run `fn` while holding an exclusive lock file. Several server processes (one per
  * Antigravity client) and the hook share one data directory, so read-modify-write
- * updates of shared files go through this. Fails open after LOCK_WAIT_MS rather than
- * stalling a tool call; locks older than LOCK_STALE_MS are treated as abandoned.
+ * updates of shared files go through this.
+ *
+ * - Reentrant within a process (critical sections are synchronous).
+ * - The lock file holds the holder's pid, so a crashed holder's lock is reclaimed at once.
+ * - Waits at most `waitMs`, then runs unlocked rather than stalling a tool call.
+ * - Releases only the lock it created (checked by inode).
  */
-export function withFileLock(lockPath, fn) {
+export function withFileLock(lockPath, fn, { waitMs = LOCK_WAIT_MS } = {}) {
+  if (heldLocks.has(lockPath)) return fn();
   ensureDir(path.dirname(lockPath));
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const deadline = performance.now() + waitMs;
   let fd = null;
   while (fd === null) {
     try {
       fd = fs.openSync(lockPath, "wx", 0o600);
+      fs.writeSync(fd, `${process.pid}\n`);
     } catch (err) {
-      if (err?.code !== "EEXIST") break;
-      let age = 0;
+      if (fd !== null || err?.code !== "EEXIST") break;
+      let stat = null;
       try {
-        age = Date.now() - fs.statSync(lockPath).mtimeMs;
+        stat = fs.statSync(lockPath);
       } catch {
         continue; // released between open and stat
       }
-      if (age > LOCK_STALE_MS) {
-        fs.rmSync(lockPath, { force: true });
+      if (lockAbandoned(lockPath, stat)) {
+        try {
+          // Only reap the file we judged abandoned, not a fresh lock that replaced it.
+          if (fs.statSync(lockPath).ino === stat.ino) fs.rmSync(lockPath, { force: true });
+        } catch {
+          // gone already
+        }
         continue;
       }
-      if (Date.now() >= deadline) break;
+      if (performance.now() >= deadline) break;
       sleepSync(5 + Math.floor(Math.random() * 20));
     }
   }
+  if (fd !== null) heldLocks.add(lockPath);
   try {
     return fn();
   } finally {
     if (fd !== null) {
+      heldLocks.delete(lockPath);
       try {
+        const mine = fs.fstatSync(fd).ino;
         fs.closeSync(fd);
+        if (fs.statSync(lockPath).ino === mine) fs.rmSync(lockPath, { force: true });
       } catch {
-        // ignore
+        // already reaped or released
       }
-      fs.rmSync(lockPath, { force: true });
     }
   }
 }
@@ -135,14 +175,32 @@ export class StateStore {
     return path.join(this.jobsDir, `${safeId}.json`);
   }
 
+  jobLockPath(jobId) {
+    return `${this.jobPath(jobId)}.lock`;
+  }
+
   saveJob(job) {
     const trimmed = {
       ...job,
       activity: Array.isArray(job.activity) ? job.activity.slice(-MAX_ACTIVITY_ENTRIES) : []
     };
-    atomicWriteJson(this.jobPath(job.id), trimmed);
+    withFileLock(this.jobLockPath(job.id), () => atomicWriteJson(this.jobPath(job.id), trimmed));
     this._updateIndexWith(trimmed);
     return trimmed;
+  }
+
+  /**
+   * Read-modify-write of one job against its current file, under the job's lock.
+   * `mutate(job)` changes the fresh copy in place, or returns false to leave it alone.
+   * Returns the saved job, the unchanged fresh job, or null when it does not exist.
+   */
+  updateJob(jobId, mutate) {
+    return withFileLock(this.jobLockPath(jobId), () => {
+      const fresh = this.loadJob(jobId);
+      if (!fresh) return null;
+      if (mutate(fresh) === false) return fresh;
+      return this.saveJob(fresh);
+    });
   }
 
   loadJob(jobId) {
@@ -158,18 +216,19 @@ export class StateStore {
     return Array.isArray(data?.jobs) ? data.jobs : [];
   }
 
+  /** Only while the job is still finished: a newer turn may have started since it was read. */
   markDelivered(jobId, timestamp = new Date().toISOString()) {
-    const job = this.loadJob(jobId);
-    if (!job || job.reportDeliveredAt) return job;
-    job.reportDeliveredAt = timestamp;
-    return this.saveJob(job);
+    return this.updateJob(jobId, job => {
+      if (!TERMINAL_STATUSES.has(job.status) || job.reportDeliveredAt) return false;
+      job.reportDeliveredAt = timestamp;
+    });
   }
 
   markEndingNoticed(jobId, timestamp = new Date().toISOString()) {
-    const job = this.loadJob(jobId);
-    if (!job) return null;
-    job.endingNoticedAt = timestamp;
-    return this.saveJob(job);
+    return this.updateJob(jobId, job => {
+      if (!TERMINAL_STATUSES.has(job.status) || job.endingNoticedAt) return false;
+      job.endingNoticedAt = timestamp;
+    });
   }
 
   _updateIndexWith(job) {

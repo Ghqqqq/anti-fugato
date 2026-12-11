@@ -221,8 +221,9 @@ pane in a mock MCP Apps host with fixture data. Open it with
 
 `${PLUGIN_DATA}/diagnostics/host-metadata.json` records what the host sends
 (MCP client info, tool-call metadata, hook payload fields and the pane's host
-context; keys, ids and short values only, never prompts or arguments). Check it
-when a feature depends on host behaviour.
+context). It keeps keys, ids, enum names and paths; other text is reduced to its
+length and credential-like fields are redacted. Check it when a feature depends
+on host behaviour.
 
 Codex Live lives in `server/ui/` (Preact, bundled with esbuild into one HTML
 file). `server/dist/` is committed so GitHub installs work; rebuild it with

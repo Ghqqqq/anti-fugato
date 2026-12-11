@@ -4,6 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -20,7 +21,7 @@ import {
 import { BUILTIN_ROLES, resolveDispatchProfile } from "./roles.mjs";
 import { buildMemberSystemInstructions } from "./roundtable-personas.mjs";
 import { InstanceRegistry } from "./instances.mjs";
-import { StateStore } from "./state-store.mjs";
+import { StateStore, summarizeJobForIndex } from "./state-store.mjs";
 
 const BUNDLED_BRIDGE_SCRIPT = fileURLToPath(new URL("./parent-bridge-mcp.mjs", import.meta.url));
 const DEV_BRIDGE_SCRIPT = fileURLToPath(new URL("../parent-bridge-mcp.mjs", import.meta.url));
@@ -32,6 +33,7 @@ const MAX_WAIT_SEC = 120;
 const DEFAULT_WAIT_SEC = 45;
 const QUESTION_TIMEOUT_MS = 900_000;
 const ACTIVE_STATUSES = new Set(["running", "queued", "needs_answer"]);
+const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
 const ORPHAN_SWEEP_MS = 10_000;
 const FOREIGN_WAIT_POLL_MS = 1_000;
 
@@ -104,7 +106,14 @@ export class CodexRuntime extends EventEmitter {
 
   async ensureIpcServer() {
     if (this.ipcServer) return this.ipcSocketPath;
+    // Concurrent dispatches share one start-up; a second server would leak.
+    this.ipcStarting ??= this._startIpcServer().finally(() => {
+      this.ipcStarting = null;
+    });
+    return this.ipcStarting;
+  }
 
+  async _startIpcServer() {
     // Keep socket path short (macOS sun_path limit is 104 bytes)
     const sockDir = path.join(os.tmpdir(), "anti-fugato-ipc");
     fs.mkdirSync(sockDir, { recursive: true, mode: 0o700 });
@@ -425,17 +434,32 @@ export class CodexRuntime extends EventEmitter {
     if (!force && now - this._lastSweepAt < ORPHAN_SWEEP_MS) return;
     this._lastSweepAt = now;
     for (const summary of this.store.listIndex()) {
-      if (!ACTIVE_STATUSES.has(summary.status)) continue;
-      if (this.instances.isAlive(summary.owner)) continue;
-      const full = this.store.loadJob(summary.id);
-      if (!full || !ACTIVE_STATUSES.has(full.status) || this.instances.isAlive(full.owner)) continue;
+      if (!ACTIVE_STATUSES.has(summary.status) || this.instances.isAlive(summary.owner)) continue;
+      this._interruptOrphan(summary.id);
+    }
+  }
+
+  /**
+   * Mark one job interrupted if it is still active and its owner is gone, re-checked
+   * against the current file under the job's lock. Returns the current job (or null).
+   */
+  _interruptOrphan(jobId) {
+    return this.store.updateJob(jobId, full => {
+      if (!ACTIVE_STATUSES.has(full.status) || this.instances.isAlive(full.owner)) return false;
       full.status = "cancelled";
       full.pendingQuestion = null;
       full.error = full.error || "The Anti-Fugato server process running this worker exited before it finished.";
       full.completedAt = full.completedAt || nowIso();
       full.updatedAt = nowIso();
-      this.store.saveJob(full);
-    }
+      this._appendActivity(full, { type: "cancelled", summary: "Interrupted: its server process exited" });
+    });
+  }
+
+  /** The job as it is now, after interrupting it if its owner is gone. */
+  _settleForeign(job) {
+    if (!job || this._isLocal(job) || !ACTIVE_STATUSES.has(job.status)) return job;
+    if (this.instances.isAlive(job.owner)) return job;
+    return this._interruptOrphan(job.id) || job;
   }
 
   /** True when this process drives the job's Codex thread. */
@@ -452,10 +476,9 @@ export class CodexRuntime extends EventEmitter {
     if (mem && ACTIVE_STATUSES.has(mem.status) && mem.owner?.instanceId === this.instanceId) return mem;
     const disk = this.store.loadJob(jobId);
     if (!disk) return mem ?? null;
-    if (mem) {
-      if (disk.owner?.instanceId === this.instanceId) return mem;
-      this.jobs.delete(jobId); // another process continued this thread; its copy wins
-    }
+    // A finished turn's file is the truth from here on: the hook or another process
+    // may have marked it, or another process may have continued the thread.
+    if (mem) this.jobs.delete(jobId);
     return disk;
   }
 
@@ -468,7 +491,7 @@ export class CodexRuntime extends EventEmitter {
           `(another Antigravity window or the agy CLI, pid ${job.owner?.pid ?? "unknown"}). ${action} it from there.`
       );
     }
-    this._sweepOrphans(true);
+    this._interruptOrphan(job.id);
     throw new Error(
       `Worker ${job.workerName} (${job.id}) was interrupted: the server process running it has exited. ` +
         `Use codex_continue to resume its thread.`
@@ -497,6 +520,9 @@ export class CodexRuntime extends EventEmitter {
     if (!jobId) return;
     const job = this.jobs.get(jobId);
     if (!job) return;
+    // A turn that already ended here (cancelled, or the thread continued by another
+    // process) must not write late events over the job's current file.
+    if (!ACTIVE_STATUSES.has(job.status) || job.owner?.instanceId !== this.instanceId) return;
 
     // Ignore notifications for unrelated child threads if any
     if (job.threadId && threadId !== job.threadId) return;
@@ -739,11 +765,13 @@ export class CodexRuntime extends EventEmitter {
 
     // Match by workerName (case-insensitive) or threadId, newest first, across processes
     const target = key.toLowerCase();
-    const seen = new Set();
-    const matches = [...this.jobs.values(), ...this.store.listIndex()]
-      .filter(j => j && !seen.has(j.id) && seen.add(j.id))
-      .filter(j => j.workerName?.toLowerCase() === target || j.threadId === key)
-      .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    const newest = new Map();
+    for (const j of [...this.jobs.values(), ...this.store.listIndex()]) {
+      if (!j || !(j.workerName?.toLowerCase() === target || j.threadId === key)) continue;
+      const prev = newest.get(j.id);
+      if (!prev || String(j.updatedAt || "") > String(prev.updatedAt || "")) newest.set(j.id, j);
+    }
+    const matches = [...newest.values()].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
     return matches.length > 0 ? this._getJob(matches[0].id) : null;
   }
 
@@ -921,48 +949,62 @@ export class CodexRuntime extends EventEmitter {
     if (typeof prompt !== "string" || !prompt.trim()) {
       throw new Error("`prompt` must be a non-empty string.");
     }
-    const job = this.resolveJob(jobId);
-    if (!job) {
+    const found = this._settleForeign(this.resolveJob(jobId));
+    if (!found) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
-    if (!job.threadId) {
-      throw new Error(`Job ${job.id} (${job.workerName}) has no recorded threadId to continue.`);
+    if (!found.threadId) {
+      throw new Error(`Job ${found.id} (${found.workerName}) has no recorded threadId to continue.`);
     }
-    if (job.status === "running" || job.status === "queued" || job.status === "needs_answer") {
-      throw new Error(
-        `Job ${job.id} (${job.workerName}) is currently "${job.status}". Use codex_steer for running turns or codex_answer for pending questions.`
+    const busy = j =>
+      new Error(
+        `Job ${j.id} (${j.workerName}) is currently "${j.status}". Use codex_steer for running turns or codex_answer for pending questions.`
       );
-    }
+    if (ACTIVE_STATUSES.has(found.status)) throw busy(found);
 
     await this.ensureIpcServer();
     const client = await this.ensureClient();
 
-    const nextModel = model?.trim() || job.model;
-    const nextEffort = effort?.trim() || job.effort;
-    const nextSandbox = sandbox || job.sandbox || "workspace-write";
-
-    // Snapshot previous cumulative token usage as baseline for this new turn
-    if (job._lastTotalUsage) {
-      job._usageBaseline = { ...job._lastTotalUsage };
-    }
-
-    job.status = "running";
-    job.model = nextModel;
-    job.effort = nextEffort;
-    job.sandbox = nextSandbox;
-    job.turnCount = (job.turnCount || 1) + 1;
-    job.turnId = null;
-    job.error = null;
-    job.summary = null;
-    job.pendingQuestion = null;
-    job.completedAt = null;
-    job.reportDeliveredAt = null;
-    job.endingNoticedAt = null;
-    job._cancelRequested = false;
-    job.startedAt = nowIso();
-    job.updatedAt = job.startedAt;
-    // This process now drives the thread, whoever ran the previous turn.
-    job.owner = this.owner;
+    // Claim the thread atomically against its current file: another call here, or
+    // another process, may have continued it while we were starting the client.
+    let previousOwner = null;
+    let claimError = null;
+    const job = this.store.updateJob(found.id, fresh => {
+      if (ACTIVE_STATUSES.has(fresh.status)) {
+        claimError = busy(fresh);
+        return false;
+      }
+      previousOwner = fresh.owner?.instanceId ?? null;
+      // Snapshot previous cumulative token usage as baseline for this new turn
+      if (fresh._lastTotalUsage) {
+        fresh._usageBaseline = { ...fresh._lastTotalUsage };
+      }
+      fresh.status = "running";
+      fresh.model = model?.trim() || fresh.model;
+      fresh.effort = effort?.trim() || fresh.effort;
+      fresh.sandbox = sandbox || fresh.sandbox || "workspace-write";
+      fresh.turnCount = (fresh.turnCount || 1) + 1;
+      fresh.turnId = null;
+      fresh.error = null;
+      fresh.summary = null;
+      fresh.pendingQuestion = null;
+      fresh.completedAt = null;
+      fresh.reportDeliveredAt = null;
+      fresh.endingNoticedAt = null;
+      fresh._cancelRequested = false;
+      fresh.startedAt = nowIso();
+      fresh.updatedAt = fresh.startedAt;
+      // This process now drives the thread, whoever ran the previous turn.
+      fresh.owner = this.owner;
+    });
+    if (claimError) throw claimError;
+    if (!job) throw new Error(`Worker/job not found: ${jobId}`);
+    const nextModel = job.model;
+    const nextSandbox = job.sandbox;
+    const nextEffort = job.effort;
+    // If another process ran the thread since this one last did, our app-server's copy
+    // of the thread is behind: resume it from Codex's saved rollout.
+    if (previousOwner !== this.instanceId) this.loadedThreads.delete(job.threadId);
     this.jobs.set(job.id, job);
     this.threadToJob.set(job.threadId, job.id);
 
@@ -1029,12 +1071,16 @@ export class CodexRuntime extends EventEmitter {
       j.status === "needs_answer";
 
     if (!isReadyToReturn(job) && !this._isLocal(job)) {
-      // Another process drives this job: follow its saved state.
-      const deadline = Date.now() + boundedTimeoutMs;
-      while (!isReadyToReturn(job) && Date.now() < deadline) {
-        await new Promise(r => setTimeout(r, Math.min(FOREIGN_WAIT_POLL_MS, Math.max(1, deadline - Date.now()))));
-        this._sweepOrphans();
-        job = this._getJob(job.id) || job;
+      // Another process drives this job: follow its saved state, and stop following
+      // if that process goes away.
+      const deadline = performance.now() + boundedTimeoutMs;
+      job = this._settleForeign(job);
+      while (!isReadyToReturn(job) && performance.now() < deadline) {
+        await new Promise(r => {
+          const t = setTimeout(r, Math.min(FOREIGN_WAIT_POLL_MS, Math.max(1, deadline - performance.now())));
+          t.unref?.();
+        });
+        job = this._settleForeign(this._getJob(job.id) || job);
       }
     } else if (!isReadyToReturn(job)) {
       await new Promise(resolve => {
@@ -1059,12 +1105,18 @@ export class CodexRuntime extends EventEmitter {
       });
     }
 
-    if (job.status === "completed" || job.status === "failed" || job.status === "cancelled") {
-      job.reportDeliveredAt = job.reportDeliveredAt || nowIso();
-      this.store.saveJob(job);
-    }
-
+    this._markDelivered(job);
     return buildReportV2(job, { includeDetails });
+  }
+
+  /**
+   * Record that a finished job's report reached the agent. Writes against the current
+   * file (never a possibly stale copy) and only while that turn is still the latest.
+   */
+  _markDelivered(job) {
+    if (!TERMINAL_STATUSES.has(job.status) || job.reportDeliveredAt) return;
+    const fresh = this.store.markDelivered(job.id);
+    job.reportDeliveredAt = fresh?.reportDeliveredAt || job.reportDeliveredAt || null;
   }
 
   async steerJob({ jobId, message }) {
@@ -1204,6 +1256,10 @@ export class CodexRuntime extends EventEmitter {
       if (job) {
         job.kind = "adversarial-review";
         this._persistAndNotify(job, "activity");
+      } else {
+        this.store.updateJob(report.jobId, j => {
+          j.kind = "adversarial-review";
+        });
       }
       return buildReportV2(job || report);
     }
@@ -1305,9 +1361,8 @@ export class CodexRuntime extends EventEmitter {
 
     if (!this._isLocal(job)) {
       if (this.instances.isAlive(job.owner)) this._assertDrivable(job, "Cancel"); // throws
-      // Its process is gone: the sweep records it as interrupted.
-      this._sweepOrphans(true);
-      const swept = this._getJob(job.id) || job;
+      // Its process is gone: record it as interrupted.
+      const swept = this._interruptOrphan(job.id) || job;
       return { ok: true, alreadyTerminal: true, jobId: swept.id, worker: swept.workerName, status: swept.status };
     }
 
@@ -1348,13 +1403,11 @@ export class CodexRuntime extends EventEmitter {
   }
 
   getStatus({ jobId = null, includeDetails = false, cwd = null } = {}) {
+    this._sweepOrphans();
     if (jobId) {
-      const job = this.resolveJob(jobId);
+      const job = this._settleForeign(this.resolveJob(jobId));
       if (!job) throw new Error(`Worker/job not found: ${jobId}`);
-      if (job.status === "completed" || job.status === "failed" || job.status === "cancelled") {
-        job.reportDeliveredAt = job.reportDeliveredAt || nowIso();
-        this.store.saveJob(job);
-      }
+      this._markDelivered(job);
       return {
         mode: "single",
         report: buildReportV2(job, { includeDetails })
@@ -1386,7 +1439,7 @@ export class CodexRuntime extends EventEmitter {
       if (full) jobsById.set(full.id, full);
       if (!full) return summary;
       return {
-        ...summary,
+        ...summarizeJobForIndex(full),
         roundtable: full.roundtable ?? null,
         prompt: truncateText(full.prompt || "", 4000),
         commandsRan: (full.commandsRan || []).slice(-40),
@@ -1416,7 +1469,6 @@ export class CodexRuntime extends EventEmitter {
   }
 
   async shutdown() {
-    this.instances.stop();
     for (const jobId of [...this.pendingQuestionResolvers.keys()]) {
       this._rejectPendingQuestion(jobId, new Error("Server shutting down."));
     }
@@ -1436,5 +1488,7 @@ export class CodexRuntime extends EventEmitter {
       }
       this.ipcSocketPath = null;
     }
+    // Last: other processes treat this one as alive until its jobs are settled.
+    this.instances.stop();
   }
 }

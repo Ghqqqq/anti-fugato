@@ -7255,7 +7255,7 @@ var require_dist = __commonJS({
 // server/index.mjs
 import fs8 from "node:fs";
 import path8 from "node:path";
-import process6 from "node:process";
+import process7 from "node:process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // node_modules/zod/v3/external.js
@@ -21574,7 +21574,8 @@ import fs7 from "node:fs";
 import net from "node:net";
 import os2 from "node:os";
 import path6 from "node:path";
-import process5 from "node:process";
+import { performance as performance3 } from "node:perf_hooks";
+import process6 from "node:process";
 import { fileURLToPath } from "node:url";
 
 // server/lib/app-server-client.mjs
@@ -22163,6 +22164,8 @@ function buildMemberSystemInstructions(roomId, member) {
 import fs3 from "node:fs";
 import path2 from "node:path";
 import crypto from "node:crypto";
+import { performance } from "node:perf_hooks";
+import process4 from "node:process";
 var MAX_INDEX_JOBS = 200;
 var MAX_ACTIVITY_ENTRIES = 500;
 var MAX_JOURNAL_ENTRIES = 100;
@@ -22171,49 +22174,78 @@ function ensureDir(dirPath) {
 }
 function atomicWriteJson(filePath, data) {
   ensureDir(path2.dirname(filePath));
-  const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+  const tmpPath = `${filePath}.tmp.${process4.pid}.${crypto.randomBytes(4).toString("hex")}`;
   fs3.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
 `, { encoding: "utf8", mode: 384 });
   fs3.renameSync(tmpPath, filePath);
 }
 var LOCK_STALE_MS = 1e4;
 var LOCK_WAIT_MS = 2e3;
+var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["completed", "failed", "cancelled"]);
 var sleepCell = new Int32Array(new SharedArrayBuffer(4));
+var heldLocks = /* @__PURE__ */ new Set();
 function sleepSync(ms) {
   Atomics.wait(sleepCell, 0, 0, ms);
 }
-function withFileLock(lockPath, fn) {
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process4.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+function lockAbandoned(lockPath, stat) {
+  let holder = NaN;
+  try {
+    holder = Number.parseInt(fs3.readFileSync(lockPath, "utf8"), 10);
+  } catch {
+  }
+  if (Number.isInteger(holder) && holder > 0) return !pidAlive(holder) || Date.now() - stat.mtimeMs > LOCK_STALE_MS * 6;
+  return Date.now() - stat.mtimeMs > LOCK_STALE_MS;
+}
+function withFileLock(lockPath, fn, { waitMs = LOCK_WAIT_MS } = {}) {
+  if (heldLocks.has(lockPath)) return fn();
   ensureDir(path2.dirname(lockPath));
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const deadline = performance.now() + waitMs;
   let fd = null;
   while (fd === null) {
     try {
       fd = fs3.openSync(lockPath, "wx", 384);
+      fs3.writeSync(fd, `${process4.pid}
+`);
     } catch (err) {
-      if (err?.code !== "EEXIST") break;
-      let age = 0;
+      if (fd !== null || err?.code !== "EEXIST") break;
+      let stat = null;
       try {
-        age = Date.now() - fs3.statSync(lockPath).mtimeMs;
+        stat = fs3.statSync(lockPath);
       } catch {
         continue;
       }
-      if (age > LOCK_STALE_MS) {
-        fs3.rmSync(lockPath, { force: true });
+      if (lockAbandoned(lockPath, stat)) {
+        try {
+          if (fs3.statSync(lockPath).ino === stat.ino) fs3.rmSync(lockPath, { force: true });
+        } catch {
+        }
         continue;
       }
-      if (Date.now() >= deadline) break;
+      if (performance.now() >= deadline) break;
       sleepSync(5 + Math.floor(Math.random() * 20));
     }
   }
+  if (fd !== null) heldLocks.add(lockPath);
   try {
     return fn();
   } finally {
     if (fd !== null) {
+      heldLocks.delete(lockPath);
       try {
+        const mine = fs3.fstatSync(fd).ino;
         fs3.closeSync(fd);
+        if (fs3.statSync(lockPath).ino === mine) fs3.rmSync(lockPath, { force: true });
       } catch {
       }
-      fs3.rmSync(lockPath, { force: true });
     }
   }
 }
@@ -22278,14 +22310,30 @@ var StateStore = class {
     }
     return path2.join(this.jobsDir, `${safeId}.json`);
   }
+  jobLockPath(jobId) {
+    return `${this.jobPath(jobId)}.lock`;
+  }
   saveJob(job) {
     const trimmed = {
       ...job,
       activity: Array.isArray(job.activity) ? job.activity.slice(-MAX_ACTIVITY_ENTRIES) : []
     };
-    atomicWriteJson(this.jobPath(job.id), trimmed);
+    withFileLock(this.jobLockPath(job.id), () => atomicWriteJson(this.jobPath(job.id), trimmed));
     this._updateIndexWith(trimmed);
     return trimmed;
+  }
+  /**
+   * Read-modify-write of one job against its current file, under the job's lock.
+   * `mutate(job)` changes the fresh copy in place, or returns false to leave it alone.
+   * Returns the saved job, the unchanged fresh job, or null when it does not exist.
+   */
+  updateJob(jobId, mutate) {
+    return withFileLock(this.jobLockPath(jobId), () => {
+      const fresh = this.loadJob(jobId);
+      if (!fresh) return null;
+      if (mutate(fresh) === false) return fresh;
+      return this.saveJob(fresh);
+    });
   }
   loadJob(jobId) {
     try {
@@ -22298,17 +22346,18 @@ var StateStore = class {
     const data = safeReadJson(this.indexPath, { version: 1, jobs: [] });
     return Array.isArray(data?.jobs) ? data.jobs : [];
   }
+  /** Only while the job is still finished: a newer turn may have started since it was read. */
   markDelivered(jobId, timestamp = (/* @__PURE__ */ new Date()).toISOString()) {
-    const job = this.loadJob(jobId);
-    if (!job || job.reportDeliveredAt) return job;
-    job.reportDeliveredAt = timestamp;
-    return this.saveJob(job);
+    return this.updateJob(jobId, (job) => {
+      if (!TERMINAL_STATUSES.has(job.status) || job.reportDeliveredAt) return false;
+      job.reportDeliveredAt = timestamp;
+    });
   }
   markEndingNoticed(jobId, timestamp = (/* @__PURE__ */ new Date()).toISOString()) {
-    const job = this.loadJob(jobId);
-    if (!job) return null;
-    job.endingNoticedAt = timestamp;
-    return this.saveJob(job);
+    return this.updateJob(jobId, (job) => {
+      if (!TERMINAL_STATUSES.has(job.status) || job.endingNoticedAt) return false;
+      job.endingNoticedAt = timestamp;
+    });
   }
   _updateIndexWith(job) {
     withFileLock(this.indexLockPath, () => this._updateIndexUnlocked(job));
@@ -22503,7 +22552,34 @@ var ForumStore = class {
     posts.sort((a, b) => a.seq - b.seq);
     return posts;
   }
+  /**
+   * Room files are read-modify-written by every server process (one per Antigravity
+   * client) and by worker seats, so changes to a room run under its lock. Reentrant,
+   * so closeRoom can post its decision.
+   */
+  _withRoomLock(roomId, fn) {
+    let dir = null;
+    try {
+      dir = this.roomDir(roomId);
+    } catch {
+      return fn();
+    }
+    if (!fs4.existsSync(dir)) return fn();
+    return withFileLock(path3.join(dir, "room.lock"), fn);
+  }
   linkMemberJob(roomId, memberName, jobId) {
+    return this._withRoomLock(roomId, () => this._linkMemberJob(roomId, memberName, jobId));
+  }
+  post(args) {
+    return this._withRoomLock(args?.roomId, () => this._post(args));
+  }
+  read(args) {
+    return this._withRoomLock(args?.roomId, () => this._read(args));
+  }
+  closeRoom(args) {
+    return this._withRoomLock(args?.roomId, () => this._closeRoom(args));
+  }
+  _linkMemberJob(roomId, memberName, jobId) {
     const room = this.loadRoom(roomId);
     if (!room) throw new Error(`Roundtable room not found: ${roomId}`);
     const member = room.members.find((m) => m.name === memberName);
@@ -22522,7 +22598,7 @@ var ForumStore = class {
    * - `decision` kind is strictly chair-only.
    * - First post by a member marks `initial: true` and unseals peer visibility for that member.
    */
-  post({
+  _post({
     roomId,
     authorKind = "chair",
     // "chair" | "member"
@@ -22617,7 +22693,7 @@ var ForumStore = class {
    * - A member who has NOT posted their initial record only sees chair posts & their own posts.
    * - Once a member posts their initial record, all peer posts unseal.
    */
-  read({ roomId, viewerKind = "chair", viewerName = "chair", after = 0, thread = null, kind = null, limit = 50 }) {
+  _read({ roomId, viewerKind = "chair", viewerName = "chair", after = 0, thread = null, kind = null, limit = 50 }) {
     const room = this.loadRoom(roomId);
     if (!room) throw new Error(`Roundtable room not found: ${roomId}`);
     const allPosts = this.readAllPosts(roomId);
@@ -22659,7 +22735,7 @@ var ForumStore = class {
       posts: visible
     };
   }
-  closeRoom({ roomId, decisionBody = null, decisionTitle = null, refs = [] }) {
+  _closeRoom({ roomId, decisionBody = null, decisionTitle = null, refs = [] }) {
     const room = this.loadRoom(roomId);
     if (!room) throw new Error(`Roundtable room not found: ${roomId}`);
     let decisionPost = null;
@@ -23153,28 +23229,31 @@ function resolveDispatchProfile({ role, model, effort, sandbox, env = process.en
 import crypto3 from "node:crypto";
 import fs6 from "node:fs";
 import path5 from "node:path";
-import process4 from "node:process";
+import { performance as performance2 } from "node:perf_hooks";
+import process5 from "node:process";
 var HEARTBEAT_MS = 2e4;
 var OWNER_STALE_MS = 9e4;
 var PRUNE_AFTER_MS = 24 * 60 * 60 * 1e3;
 var VALID_ID = /^[a-f0-9]{8,32}$/;
-function pidAlive(pid) {
+function pidAlive2(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
-    process4.kill(pid, 0);
+    process5.kill(pid, 0);
     return true;
   } catch (err) {
     return err?.code === "EPERM";
   }
 }
 var InstanceRegistry = class {
-  constructor(dataDir, { heartbeatMs = HEARTBEAT_MS, staleMs = OWNER_STALE_MS } = {}) {
+  constructor(dataDir, { heartbeatMs = HEARTBEAT_MS, staleMs = OWNER_STALE_MS, staleConfirmMs = 2 * HEARTBEAT_MS } = {}) {
     this.dir = path5.join(path5.resolve(dataDir), "instances");
     this.heartbeatMs = heartbeatMs;
     this.staleMs = staleMs;
+    this.staleConfirmMs = staleConfirmMs;
+    this.staleSince = /* @__PURE__ */ new Map();
     this.self = {
       instanceId: crypto3.randomBytes(6).toString("hex"),
-      pid: process4.pid,
+      pid: process5.pid,
       startedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
     this.timer = null;
@@ -23204,17 +23283,31 @@ var InstanceRegistry = class {
     } catch {
     }
   }
-  /** True when `owner` names this process or another process with a fresh heartbeat. */
+  /**
+   * True when `owner` names this process or another process that is still running.
+   *
+   * A dead pid means dead. A live pid with a fresh heartbeat means alive. A live pid
+   * with a stale heartbeat is ambiguous: after the Mac sleeps, the wall clock jumps
+   * while the owner's heartbeat timer (monotonic) has not fired yet; or the pid was
+   * reused after a crash. So a stale heartbeat only counts once this process has seen
+   * it stay stale for `staleConfirmMs` of monotonic time, longer than a heartbeat period.
+   */
   isAlive(owner) {
     if (!owner?.instanceId) return false;
-    if (owner.instanceId === this.self.instanceId) return true;
-    const file = this.file(owner.instanceId);
+    const id = owner.instanceId;
+    if (id === this.self.instanceId) return true;
+    const file = this.file(id);
     if (!file) return false;
     const rec = safeReadJson(file, null);
-    if (!rec) return false;
+    if (!rec || !pidAlive2(rec.pid)) return false;
     const beatAt = Date.parse(rec.heartbeatAt || "");
-    if (!Number.isFinite(beatAt) || Date.now() - beatAt > this.staleMs) return false;
-    return pidAlive(rec.pid);
+    if (Number.isFinite(beatAt) && Date.now() - beatAt <= this.staleMs) {
+      this.staleSince.delete(id);
+      return true;
+    }
+    const now = performance2.now();
+    if (!this.staleSince.has(id)) this.staleSince.set(id, now);
+    return now - this.staleSince.get(id) < this.staleConfirmMs;
   }
   /** Drop heartbeat files of processes that are long gone. */
   prune() {
@@ -23229,7 +23322,7 @@ var InstanceRegistry = class {
       const file = path5.join(this.dir, name);
       const rec = safeReadJson(file, null);
       const beatAt = Date.parse(rec?.heartbeatAt || "");
-      const dead = !rec || !Number.isFinite(beatAt) || Date.now() - beatAt > PRUNE_AFTER_MS || !pidAlive(rec.pid);
+      const dead = !rec || !Number.isFinite(beatAt) || Date.now() - beatAt > PRUNE_AFTER_MS || !pidAlive2(rec.pid);
       if (dead && rec?.instanceId !== this.self.instanceId) {
         try {
           fs6.rmSync(file, { force: true });
@@ -23249,6 +23342,7 @@ var MAX_WAIT_SEC = 120;
 var DEFAULT_WAIT_SEC = 45;
 var QUESTION_TIMEOUT_MS = 9e5;
 var ACTIVE_STATUSES = /* @__PURE__ */ new Set(["running", "queued", "needs_answer"]);
+var TERMINAL_STATUSES2 = /* @__PURE__ */ new Set(["completed", "failed", "cancelled"]);
 var ORPHAN_SWEEP_MS = 1e4;
 var FOREIGN_WAIT_POLL_MS = 1e3;
 function countDiffLines(diffText) {
@@ -23273,11 +23367,11 @@ var CodexRuntime = class extends EventEmitter {
   constructor(options = {}) {
     super();
     this.dataDir = path6.resolve(
-      options.dataDir || process5.env.ANTI_FUGATO_DATA_DIR || path6.join(os2.homedir(), ".gemini", "anti-fugato-data")
+      options.dataDir || process6.env.ANTI_FUGATO_DATA_DIR || path6.join(os2.homedir(), ".gemini", "anti-fugato-data")
     );
-    this.codexBin = options.codexBin || process5.env.ANTI_FUGATO_CODEX_BIN || "codex";
+    this.codexBin = options.codexBin || process6.env.ANTI_FUGATO_CODEX_BIN || "codex";
     this.codexArgs = options.codexArgs || ["app-server"];
-    this.codexHome = options.codexHome || process5.env.ANTI_FUGATO_CODEX_HOME || null;
+    this.codexHome = options.codexHome || process6.env.ANTI_FUGATO_CODEX_HOME || null;
     this.questionTimeoutMs = options.questionTimeoutMs || QUESTION_TIMEOUT_MS;
     this.store = new StateStore(this.dataDir);
     this.forum = new ForumStore(this.dataDir);
@@ -23302,9 +23396,15 @@ var CodexRuntime = class extends EventEmitter {
   }
   async ensureIpcServer() {
     if (this.ipcServer) return this.ipcSocketPath;
+    this.ipcStarting ??= this._startIpcServer().finally(() => {
+      this.ipcStarting = null;
+    });
+    return this.ipcStarting;
+  }
+  async _startIpcServer() {
     const sockDir = path6.join(os2.tmpdir(), "anti-fugato-ipc");
     fs7.mkdirSync(sockDir, { recursive: true, mode: 448 });
-    const sockPath = path6.join(sockDir, `af-${process5.pid}-${crypto4.randomBytes(4).toString("hex")}.sock`);
+    const sockPath = path6.join(sockDir, `af-${process6.pid}-${crypto4.randomBytes(4).toString("hex")}.sock`);
     try {
       fs7.unlinkSync(sockPath);
     } catch {
@@ -23556,7 +23656,7 @@ var CodexRuntime = class extends EventEmitter {
         ANTI_FUGATO_MEMBER_NAME: roundtable.memberName
       } : {}
     };
-    if (process5.env.TMPDIR) env.TMPDIR = process5.env.TMPDIR;
+    if (process6.env.TMPDIR) env.TMPDIR = process6.env.TMPDIR;
     const enabledTools = hasRoundtable ? ["ask_parent", "forum_read", "forum_post"] : ["ask_parent"];
     const toolsApproval = hasRoundtable ? {
       ask_parent: { approval_mode: "approve" },
@@ -23566,7 +23666,7 @@ var CodexRuntime = class extends EventEmitter {
     return {
       mcp_servers: {
         [PARENT_BRIDGE_SERVER]: {
-          command: process5.execPath,
+          command: process6.execPath,
           args: [PARENT_BRIDGE_SCRIPT],
           env,
           enabled: true,
@@ -23599,17 +23699,30 @@ var CodexRuntime = class extends EventEmitter {
     if (!force && now - this._lastSweepAt < ORPHAN_SWEEP_MS) return;
     this._lastSweepAt = now;
     for (const summary of this.store.listIndex()) {
-      if (!ACTIVE_STATUSES.has(summary.status)) continue;
-      if (this.instances.isAlive(summary.owner)) continue;
-      const full = this.store.loadJob(summary.id);
-      if (!full || !ACTIVE_STATUSES.has(full.status) || this.instances.isAlive(full.owner)) continue;
+      if (!ACTIVE_STATUSES.has(summary.status) || this.instances.isAlive(summary.owner)) continue;
+      this._interruptOrphan(summary.id);
+    }
+  }
+  /**
+   * Mark one job interrupted if it is still active and its owner is gone, re-checked
+   * against the current file under the job's lock. Returns the current job (or null).
+   */
+  _interruptOrphan(jobId) {
+    return this.store.updateJob(jobId, (full) => {
+      if (!ACTIVE_STATUSES.has(full.status) || this.instances.isAlive(full.owner)) return false;
       full.status = "cancelled";
       full.pendingQuestion = null;
       full.error = full.error || "The Anti-Fugato server process running this worker exited before it finished.";
       full.completedAt = full.completedAt || nowIso2();
       full.updatedAt = nowIso2();
-      this.store.saveJob(full);
-    }
+      this._appendActivity(full, { type: "cancelled", summary: "Interrupted: its server process exited" });
+    });
+  }
+  /** The job as it is now, after interrupting it if its owner is gone. */
+  _settleForeign(job) {
+    if (!job || this._isLocal(job) || !ACTIVE_STATUSES.has(job.status)) return job;
+    if (this.instances.isAlive(job.owner)) return job;
+    return this._interruptOrphan(job.id) || job;
   }
   /** True when this process drives the job's Codex thread. */
   _isLocal(job) {
@@ -23624,10 +23737,7 @@ var CodexRuntime = class extends EventEmitter {
     if (mem && ACTIVE_STATUSES.has(mem.status) && mem.owner?.instanceId === this.instanceId) return mem;
     const disk = this.store.loadJob(jobId);
     if (!disk) return mem ?? null;
-    if (mem) {
-      if (disk.owner?.instanceId === this.instanceId) return mem;
-      this.jobs.delete(jobId);
-    }
+    if (mem) this.jobs.delete(jobId);
     return disk;
   }
   /** Refuse live actions on a job another process drives; interrupt it if that process is gone. */
@@ -23638,7 +23748,7 @@ var CodexRuntime = class extends EventEmitter {
         `Worker ${job.workerName} (${job.id}) is running in another Anti-Fugato server process (another Antigravity window or the agy CLI, pid ${job.owner?.pid ?? "unknown"}). ${action} it from there.`
       );
     }
-    this._sweepOrphans(true);
+    this._interruptOrphan(job.id);
     throw new Error(
       `Worker ${job.workerName} (${job.id}) was interrupted: the server process running it has exited. Use codex_continue to resume its thread.`
     );
@@ -23661,6 +23771,7 @@ var CodexRuntime = class extends EventEmitter {
     if (!jobId) return;
     const job = this.jobs.get(jobId);
     if (!job) return;
+    if (!ACTIVE_STATUSES.has(job.status) || job.owner?.instanceId !== this.instanceId) return;
     if (job.threadId && threadId !== job.threadId) return;
     switch (method) {
       case "turn/started": {
@@ -23887,8 +23998,13 @@ var CodexRuntime = class extends EventEmitter {
     const direct = this._getJob(key);
     if (direct) return direct;
     const target = key.toLowerCase();
-    const seen = /* @__PURE__ */ new Set();
-    const matches = [...this.jobs.values(), ...this.store.listIndex()].filter((j) => j && !seen.has(j.id) && seen.add(j.id)).filter((j) => j.workerName?.toLowerCase() === target || j.threadId === key).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    const newest = /* @__PURE__ */ new Map();
+    for (const j of [...this.jobs.values(), ...this.store.listIndex()]) {
+      if (!j || !(j.workerName?.toLowerCase() === target || j.threadId === key)) continue;
+      const prev = newest.get(j.id);
+      if (!prev || String(j.updatedAt || "") > String(prev.updatedAt || "")) newest.set(j.id, j);
+    }
+    const matches = [...newest.values()].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
     return matches.length > 0 ? this._getJob(matches[0].id) : null;
   }
   async listModels() {
@@ -23926,7 +24042,7 @@ var CodexRuntime = class extends EventEmitter {
     if (typeof prompt !== "string" || !prompt.trim()) {
       throw new Error("`prompt` must be a non-empty string.");
     }
-    const resolvedCwd = path6.resolve(cwd || process5.cwd());
+    const resolvedCwd = path6.resolve(cwd || process6.cwd());
     if (!fs7.existsSync(resolvedCwd)) {
       throw new Error(`Working directory does not exist: ${resolvedCwd}`);
     }
@@ -24047,42 +24163,53 @@ var CodexRuntime = class extends EventEmitter {
     if (typeof prompt !== "string" || !prompt.trim()) {
       throw new Error("`prompt` must be a non-empty string.");
     }
-    const job = this.resolveJob(jobId);
-    if (!job) {
+    const found = this._settleForeign(this.resolveJob(jobId));
+    if (!found) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
-    if (!job.threadId) {
-      throw new Error(`Job ${job.id} (${job.workerName}) has no recorded threadId to continue.`);
+    if (!found.threadId) {
+      throw new Error(`Job ${found.id} (${found.workerName}) has no recorded threadId to continue.`);
     }
-    if (job.status === "running" || job.status === "queued" || job.status === "needs_answer") {
-      throw new Error(
-        `Job ${job.id} (${job.workerName}) is currently "${job.status}". Use codex_steer for running turns or codex_answer for pending questions.`
-      );
-    }
+    const busy = (j) => new Error(
+      `Job ${j.id} (${j.workerName}) is currently "${j.status}". Use codex_steer for running turns or codex_answer for pending questions.`
+    );
+    if (ACTIVE_STATUSES.has(found.status)) throw busy(found);
     await this.ensureIpcServer();
     const client = await this.ensureClient();
-    const nextModel = model?.trim() || job.model;
-    const nextEffort = effort?.trim() || job.effort;
-    const nextSandbox = sandbox || job.sandbox || "workspace-write";
-    if (job._lastTotalUsage) {
-      job._usageBaseline = { ...job._lastTotalUsage };
-    }
-    job.status = "running";
-    job.model = nextModel;
-    job.effort = nextEffort;
-    job.sandbox = nextSandbox;
-    job.turnCount = (job.turnCount || 1) + 1;
-    job.turnId = null;
-    job.error = null;
-    job.summary = null;
-    job.pendingQuestion = null;
-    job.completedAt = null;
-    job.reportDeliveredAt = null;
-    job.endingNoticedAt = null;
-    job._cancelRequested = false;
-    job.startedAt = nowIso2();
-    job.updatedAt = job.startedAt;
-    job.owner = this.owner;
+    let previousOwner = null;
+    let claimError = null;
+    const job = this.store.updateJob(found.id, (fresh) => {
+      if (ACTIVE_STATUSES.has(fresh.status)) {
+        claimError = busy(fresh);
+        return false;
+      }
+      previousOwner = fresh.owner?.instanceId ?? null;
+      if (fresh._lastTotalUsage) {
+        fresh._usageBaseline = { ...fresh._lastTotalUsage };
+      }
+      fresh.status = "running";
+      fresh.model = model?.trim() || fresh.model;
+      fresh.effort = effort?.trim() || fresh.effort;
+      fresh.sandbox = sandbox || fresh.sandbox || "workspace-write";
+      fresh.turnCount = (fresh.turnCount || 1) + 1;
+      fresh.turnId = null;
+      fresh.error = null;
+      fresh.summary = null;
+      fresh.pendingQuestion = null;
+      fresh.completedAt = null;
+      fresh.reportDeliveredAt = null;
+      fresh.endingNoticedAt = null;
+      fresh._cancelRequested = false;
+      fresh.startedAt = nowIso2();
+      fresh.updatedAt = fresh.startedAt;
+      fresh.owner = this.owner;
+    });
+    if (claimError) throw claimError;
+    if (!job) throw new Error(`Worker/job not found: ${jobId}`);
+    const nextModel = job.model;
+    const nextSandbox = job.sandbox;
+    const nextEffort = job.effort;
+    if (previousOwner !== this.instanceId) this.loadedThreads.delete(job.threadId);
     this.jobs.set(job.id, job);
     this.threadToJob.set(job.threadId, job.id);
     this._appendActivity(job, {
@@ -24136,11 +24263,14 @@ var CodexRuntime = class extends EventEmitter {
     const boundedTimeoutMs = Math.max(1, Math.min(MAX_WAIT_SEC, Number(timeoutSec) || DEFAULT_WAIT_SEC)) * 1e3;
     const isReadyToReturn = (j) => j.status === "completed" || j.status === "failed" || j.status === "cancelled" || j.status === "needs_answer";
     if (!isReadyToReturn(job) && !this._isLocal(job)) {
-      const deadline = Date.now() + boundedTimeoutMs;
-      while (!isReadyToReturn(job) && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, Math.min(FOREIGN_WAIT_POLL_MS, Math.max(1, deadline - Date.now()))));
-        this._sweepOrphans();
-        job = this._getJob(job.id) || job;
+      const deadline = performance3.now() + boundedTimeoutMs;
+      job = this._settleForeign(job);
+      while (!isReadyToReturn(job) && performance3.now() < deadline) {
+        await new Promise((r) => {
+          const t = setTimeout(r, Math.min(FOREIGN_WAIT_POLL_MS, Math.max(1, deadline - performance3.now())));
+          t.unref?.();
+        });
+        job = this._settleForeign(this._getJob(job.id) || job);
       }
     } else if (!isReadyToReturn(job)) {
       await new Promise((resolve) => {
@@ -24162,11 +24292,17 @@ var CodexRuntime = class extends EventEmitter {
         this.on(`job:${job.id}`, onEvent);
       });
     }
-    if (job.status === "completed" || job.status === "failed" || job.status === "cancelled") {
-      job.reportDeliveredAt = job.reportDeliveredAt || nowIso2();
-      this.store.saveJob(job);
-    }
+    this._markDelivered(job);
     return buildReportV2(job, { includeDetails });
+  }
+  /**
+   * Record that a finished job's report reached the agent. Writes against the current
+   * file (never a possibly stale copy) and only while that turn is still the latest.
+   */
+  _markDelivered(job) {
+    if (!TERMINAL_STATUSES2.has(job.status) || job.reportDeliveredAt) return;
+    const fresh = this.store.markDelivered(job.id);
+    job.reportDeliveredAt = fresh?.reportDeliveredAt || job.reportDeliveredAt || null;
   }
   async steerJob({ jobId, message }) {
     if (typeof message !== "string" || !message.trim()) {
@@ -24269,7 +24405,7 @@ var CodexRuntime = class extends EventEmitter {
     effort = null,
     name = null
   }) {
-    const resolvedCwd = path6.resolve(cwd || process5.cwd());
+    const resolvedCwd = path6.resolve(cwd || process6.cwd());
     const targetInfo = resolveReviewTarget(resolvedCwd, { scope, base, commit });
     const profile = resolveDispatchProfile({
       role: mode === "adversarial" ? "verify" : "review",
@@ -24293,6 +24429,10 @@ var CodexRuntime = class extends EventEmitter {
       if (job2) {
         job2.kind = "adversarial-review";
         this._persistAndNotify(job2, "activity");
+      } else {
+        this.store.updateJob(report.jobId, (j) => {
+          j.kind = "adversarial-review";
+        });
       }
       return buildReportV2(job2 || report);
     }
@@ -24385,8 +24525,7 @@ var CodexRuntime = class extends EventEmitter {
     }
     if (!this._isLocal(job)) {
       if (this.instances.isAlive(job.owner)) this._assertDrivable(job, "Cancel");
-      this._sweepOrphans(true);
-      const swept = this._getJob(job.id) || job;
+      const swept = this._interruptOrphan(job.id) || job;
       return { ok: true, alreadyTerminal: true, jobId: swept.id, worker: swept.workerName, status: swept.status };
     }
     job._cancelRequested = true;
@@ -24421,13 +24560,11 @@ var CodexRuntime = class extends EventEmitter {
     };
   }
   getStatus({ jobId = null, includeDetails = false, cwd = null } = {}) {
+    this._sweepOrphans();
     if (jobId) {
-      const job = this.resolveJob(jobId);
+      const job = this._settleForeign(this.resolveJob(jobId));
       if (!job) throw new Error(`Worker/job not found: ${jobId}`);
-      if (job.status === "completed" || job.status === "failed" || job.status === "cancelled") {
-        job.reportDeliveredAt = job.reportDeliveredAt || nowIso2();
-        this.store.saveJob(job);
-      }
+      this._markDelivered(job);
       return {
         mode: "single",
         report: buildReportV2(job, { includeDetails })
@@ -24457,7 +24594,7 @@ var CodexRuntime = class extends EventEmitter {
       if (full) jobsById.set(full.id, full);
       if (!full) return summary;
       return {
-        ...summary,
+        ...summarizeJobForIndex(full),
         roundtable: full.roundtable ?? null,
         prompt: truncateText(full.prompt || "", 4e3),
         commandsRan: (full.commandsRan || []).slice(-40),
@@ -24484,7 +24621,6 @@ var CodexRuntime = class extends EventEmitter {
     };
   }
   async shutdown() {
-    this.instances.stop();
     for (const jobId of [...this.pendingQuestionResolvers.keys()]) {
       this._rejectPendingQuestion(jobId, new Error("Server shutting down."));
     }
@@ -24503,31 +24639,36 @@ var CodexRuntime = class extends EventEmitter {
       }
       this.ipcSocketPath = null;
     }
+    this.instances.stop();
   }
 };
 
 // server/lib/host-diagnostics.mjs
 import path7 from "node:path";
 var MAX_ENTRIES = 40;
-var MAX_STRING = 200;
 var MAX_DEPTH = 3;
+var IDENTIFIER = /^[A-Za-z0-9._:/@+#=-]{1,160}$/;
+var SENSITIVE_KEY = /token|secret|passw|cookie|auth|credential|api[-_]?key|private|signature/i;
 function diagnosticsPath(dataDir) {
   return path7.join(path7.resolve(dataDir), "diagnostics", "host-metadata.json");
 }
-function describe(value, depth = 0) {
+function describe(value, depth = 0, key = "") {
   if (value === null || value === void 0) return value ?? null;
-  if (typeof value === "string") return value.length <= MAX_STRING ? value : `<string ${value.length} chars>`;
+  if (key && SENSITIVE_KEY.test(key) && typeof value !== "boolean") {
+    return `<redacted ${typeof value === "string" ? `${value.length} chars` : typeof value}>`;
+  }
+  if (typeof value === "string") return IDENTIFIER.test(value) ? value : `<text ${value.length} chars>`;
   if (typeof value === "number" || typeof value === "boolean") return value;
   if (Array.isArray(value)) {
     if (depth >= MAX_DEPTH) return `<array ${value.length}>`;
-    return value.slice(0, 5).map((v) => describe(v, depth + 1));
+    return value.slice(0, 5).map((v) => describe(v, depth + 1, key));
   }
   if (typeof value === "object") {
     if (depth >= MAX_DEPTH) return `<object keys: ${Object.keys(value).slice(0, 20).join(", ")}>`;
     const out = {};
     for (const [k, v] of Object.entries(value).slice(0, 40)) {
       if (typeof v === "function") continue;
-      out[k] = describe(v, depth + 1);
+      out[k] = describe(v, depth + 1, k);
     }
     return out;
   }
@@ -24536,6 +24677,8 @@ function describe(value, depth = 0) {
 function recordHostDiagnostic(dataDir, section, signature, entry) {
   try {
     const file = diagnosticsPath(dataDir);
+    const has = (data) => Boolean(signature) && Array.isArray(data?.[section]) && data[section].some((e) => e?.signature === signature);
+    if (has(safeReadJson(file, null))) return;
     withFileLock(`${file}.lock`, () => {
       const data = safeReadJson(file, null) || { version: 1 };
       const list = Array.isArray(data[section]) ? data[section] : [];
@@ -24544,7 +24687,7 @@ function recordHostDiagnostic(dataDir, section, signature, entry) {
       data[section] = list.slice(0, MAX_ENTRIES);
       data.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
       atomicWriteJson(file, data);
-    });
+    }, { waitMs: 100 });
   } catch {
   }
 }
@@ -24553,7 +24696,7 @@ function describeToolExtra(extra) {
   return {
     extraKeys: Object.keys(e).sort(),
     meta: describe(e._meta ?? null),
-    sessionId: e.sessionId ?? null,
+    sessionId: describe(e.sessionId ?? null, 0, "sessionId"),
     // Header names only: an HTTP transport could carry credentials in the values.
     requestHeaderNames: e.requestInfo?.headers ? Object.keys(e.requestInfo.headers).sort() : null,
     hasAuthInfo: Boolean(e.authInfo)
@@ -24588,7 +24731,7 @@ function parseCliArgs(argv) {
   return opts;
 }
 function readLiveAppHtml() {
-  const overridePath = process6.env.ANTI_FUGATO_LIVE_HTML;
+  const overridePath = process7.env.ANTI_FUGATO_LIVE_HTML;
   const target = overridePath ? path8.resolve(overridePath) : resolveLiveHtmlPath();
   if (fs8.existsSync(target)) {
     return fs8.readFileSync(target, "utf8");
@@ -24610,13 +24753,16 @@ function toolErr(err) {
 }
 function instrumentHostDiagnostics(server, dataDir) {
   server.server.oninitialized = () => {
-    const client = server.server.getClientVersion?.() ?? null;
-    const capabilities = server.server.getClientCapabilities?.() ?? null;
-    recordHostDiagnostic(dataDir, "clients", `${client?.name}@${client?.version}|${process6.pid}`, {
-      pid: process6.pid,
-      clientInfo: describe(client),
-      capabilities: describe(capabilities)
-    });
+    try {
+      const client = describe(server.server.getClientVersion?.() ?? null);
+      const capabilities = describe(server.server.getClientCapabilities?.() ?? null);
+      recordHostDiagnostic(dataDir, "clients", JSON.stringify([client, process7.pid]), {
+        pid: process7.pid,
+        clientInfo: client,
+        capabilities
+      });
+    } catch {
+    }
   };
   const seen = /* @__PURE__ */ new Map();
   const register = server.registerTool.bind(server);
@@ -24628,7 +24774,7 @@ function instrumentHostDiagnostics(server, dataDir) {
       const count = seen.get(shape) || 0;
       if (count < 3) {
         seen.set(shape, count + 1);
-        recordHostDiagnostic(dataDir, "toolCalls", signature, { pid: process6.pid, tool: name, ...info });
+        recordHostDiagnostic(dataDir, "toolCalls", signature, { pid: process7.pid, tool: name, ...info });
       }
     } catch {
     }
@@ -25130,12 +25276,16 @@ function createAntiFugatoServer(options = {}) {
       _meta: APP_ONLY_META
     },
     async (args) => {
-      const ctx = args?.context || {};
-      recordHostDiagnostic(runtime.dataDir, "hostContexts", JSON.stringify(Object.keys(ctx).sort()) + JSON.stringify(describe(ctx)), {
-        pid: process6.pid,
-        keys: Object.keys(ctx).sort(),
-        context: describe(ctx)
-      });
+      try {
+        const ctx = args?.context || {};
+        const context = describe(ctx);
+        recordHostDiagnostic(runtime.dataDir, "hostContexts", JSON.stringify(context), {
+          pid: process7.pid,
+          keys: Object.keys(ctx).sort(),
+          context
+        });
+      } catch {
+      }
       return toolOk("ok");
     }
   );
@@ -25273,26 +25423,26 @@ function createAntiFugatoServer(options = {}) {
   return { server, runtime };
 }
 function isDirectExecution() {
-  if (!process6.argv[1]) return false;
+  if (!process7.argv[1]) return false;
   try {
-    return fs8.realpathSync(process6.argv[1]) === fs8.realpathSync(fileURLToPath2(import.meta.url));
+    return fs8.realpathSync(process7.argv[1]) === fs8.realpathSync(fileURLToPath2(import.meta.url));
   } catch {
-    return path8.resolve(process6.argv[1]) === fileURLToPath2(import.meta.url);
+    return path8.resolve(process7.argv[1]) === fileURLToPath2(import.meta.url);
   }
 }
 if (isDirectExecution()) {
-  const cliOpts = parseCliArgs(process6.argv.slice(2));
+  const cliOpts = parseCliArgs(process7.argv.slice(2));
   const { server, runtime } = createAntiFugatoServer(cliOpts);
   const shutdown = async () => {
     try {
       await runtime.shutdown();
     } catch {
     }
-    process6.exit(0);
+    process7.exit(0);
   };
-  process6.once("SIGINT", shutdown);
-  process6.once("SIGTERM", shutdown);
-  process6.stdin.once("end", shutdown);
+  process7.once("SIGINT", shutdown);
+  process7.once("SIGTERM", shutdown);
+  process7.stdin.once("end", shutdown);
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

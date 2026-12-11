@@ -8,19 +8,32 @@ now stay out of each other's way.
 
 - **No more false cancellations.** Each job records the server process that
   owns it. A starting server only interrupts jobs whose owning process has
-  exited, instead of every running job in the shared directory.
+  exited, instead of every running job in the shared directory. A stale
+  heartbeat from a process that is still running (for example right after the
+  Mac wakes from sleep) is waited out before anything is interrupted.
 - **Up-to-date views of other clients' workers.** Codex Live, `codex_status`
   and `codex_wait` read workers owned by another process from disk, so their
   progress and results show up instead of a stale copy.
 - **Clear refusals.** Answering, steering or cancelling a worker that another
   client drives now says so; cancelling one whose process is gone records it
-  as interrupted. Following up on a finished thread works from any client.
-- **No lost updates.** Writes to the shared job index and journal take a file
-  lock, and worker names stay unique across processes.
+  as interrupted. Following up on a finished thread works from any client: it
+  claims the thread atomically (two follow-ups at once start one turn) and
+  resumes it from Codex's saved history when another client ran it last.
+- **No lost updates.** The job index, the journal, each job file and each
+  roundtable room are updated under a file lock. A lock whose holder crashed is
+  reclaimed at once, and a process only ever releases its own lock. Marking a
+  report as read never rewrites a newer turn, late Codex events for a turn that
+  already ended are ignored, and worker names are checked against the names
+  other processes have used.
+- **Fixes.** Two workers dispatched at the same moment no longer start a second,
+  leaked bridge socket. The hook no longer reminds the agent to answer a worker
+  whose server process is gone.
 - **Host diagnostics.** The server and hook record which fields Antigravity
   sends (MCP client info, tool-call metadata, hook payload fields, Codex Live
-  host context) in `${PLUGIN_DATA}/diagnostics/host-metadata.json`: keys, ids
-  and short values only, never prompts, tool arguments or the user's text.
+  host context) in `${PLUGIN_DATA}/diagnostics/host-metadata.json`. Only keys,
+  identifier-like values (ids, enum names, paths) and numbers are kept; other
+  text is reduced to its length, credential-like fields are redacted, and
+  prompts, tool arguments and the user's text are never recorded.
   This is groundwork for scoping Codex Live to the current conversation.
 
 ## 0.3.0

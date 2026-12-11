@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { stripTerminalControl, truncateText } from "./report.mjs";
 import { PERSONAS, resolveRoster } from "./roundtable-personas.mjs";
-import { atomicWriteJson, ensureDir, safeReadJson } from "./state-store.mjs";
+import { atomicWriteJson, ensureDir, safeReadJson, withFileLock } from "./state-store.mjs";
 
 export const EVENT_KINDS = Object.freeze([
   "idea",
@@ -167,7 +167,39 @@ export class ForumStore {
     return posts;
   }
 
+  /**
+   * Room files are read-modify-written by every server process (one per Antigravity
+   * client) and by worker seats, so changes to a room run under its lock. Reentrant,
+   * so closeRoom can post its decision.
+   */
+  _withRoomLock(roomId, fn) {
+    let dir = null;
+    try {
+      dir = this.roomDir(roomId);
+    } catch {
+      return fn(); // invalid id: let the method report it
+    }
+    if (!fs.existsSync(dir)) return fn(); // unknown room: nothing to protect
+    return withFileLock(path.join(dir, "room.lock"), fn);
+  }
+
   linkMemberJob(roomId, memberName, jobId) {
+    return this._withRoomLock(roomId, () => this._linkMemberJob(roomId, memberName, jobId));
+  }
+
+  post(args) {
+    return this._withRoomLock(args?.roomId, () => this._post(args));
+  }
+
+  read(args) {
+    return this._withRoomLock(args?.roomId, () => this._read(args));
+  }
+
+  closeRoom(args) {
+    return this._withRoomLock(args?.roomId, () => this._closeRoom(args));
+  }
+
+  _linkMemberJob(roomId, memberName, jobId) {
     const room = this.loadRoom(roomId);
     if (!room) throw new Error(`Roundtable room not found: ${roomId}`);
     const member = room.members.find(m => m.name === memberName);
@@ -187,7 +219,7 @@ export class ForumStore {
    * - `decision` kind is strictly chair-only.
    * - First post by a member marks `initial: true` and unseals peer visibility for that member.
    */
-  post({
+  _post({
     roomId,
     authorKind = "chair", // "chair" | "member"
     authorName = "chair",
@@ -299,7 +331,7 @@ export class ForumStore {
    * - A member who has NOT posted their initial record only sees chair posts & their own posts.
    * - Once a member posts their initial record, all peer posts unseal.
    */
-  read({ roomId, viewerKind = "chair", viewerName = "chair", after = 0, thread = null, kind = null, limit = 50 }) {
+  _read({ roomId, viewerKind = "chair", viewerName = "chair", after = 0, thread = null, kind = null, limit = 50 }) {
     const room = this.loadRoom(roomId);
     if (!room) throw new Error(`Roundtable room not found: ${roomId}`);
 
@@ -351,7 +383,7 @@ export class ForumStore {
     };
   }
 
-  closeRoom({ roomId, decisionBody = null, decisionTitle = null, refs = [] }) {
+  _closeRoom({ roomId, decisionBody = null, decisionTitle = null, refs = [] }) {
     const room = this.loadRoom(roomId);
     if (!room) throw new Error(`Roundtable room not found: ${roomId}`);
 

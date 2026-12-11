@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import process from "node:process";
 import test from "node:test";
 
 import { runPreInvocationHook } from "../hooks/pre-invocation.mjs";
@@ -18,6 +19,13 @@ test("PreInvocation hook alerts on pending question and unreported finished work
   });
 
   const store = new StateStore(dataDir);
+  // The worker's server process is alive (this test process stands in for it).
+  const liveOwner = { instanceId: "abcdef012345", pid: process.pid };
+  fs.mkdirSync(path.join(dataDir, "instances"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dataDir, "instances", `${liveOwner.instanceId}.json`),
+    JSON.stringify({ ...liveOwner, heartbeatAt: new Date().toISOString() })
+  );
 
   // Empty state -> {}
   const emptyOut = await runPreInvocationHook(JSON.stringify({ cwd: wsA, workspacePaths: [wsA] }), {
@@ -29,6 +37,7 @@ test("PreInvocation hook alerts on pending question and unreported finished work
   store.saveJob({
     id: "job_ask",
     workerName: "Curie",
+    owner: liveOwner,
     status: "needs_answer",
     cwd: wsA,
     pendingQuestion: {

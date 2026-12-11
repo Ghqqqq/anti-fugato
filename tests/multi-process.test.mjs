@@ -5,11 +5,13 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { runPreInvocationHook } from "../hooks/pre-invocation.mjs";
 import { CodexRuntime } from "../server/lib/codex-runtime.mjs";
+import { describe } from "../server/lib/host-diagnostics.mjs";
 import { StateStore, atomicWriteJson, withFileLock } from "../server/lib/state-store.mjs";
 
 const FAKE_SERVER = fileURLToPath(new URL("./fake-codex-app-server.mjs", import.meta.url));
@@ -21,8 +23,8 @@ function tempDir(t, prefix) {
   return dir;
 }
 
-function createRuntime(t, dataDir) {
-  const runtime = new CodexRuntime({ dataDir, codexBin: process.execPath, codexArgs: [FAKE_SERVER] });
+function createRuntime(t, dataDir, instanceOptions = undefined) {
+  const runtime = new CodexRuntime({ dataDir, codexBin: process.execPath, codexArgs: [FAKE_SERVER], instanceOptions });
   t.after(() => runtime.shutdown());
   return runtime;
 }
@@ -54,7 +56,7 @@ test("a starting server interrupts only jobs whose owning process is gone", t =>
   store.saveJob(job("job_stale", { owner: stale, status: "needs_answer", pendingQuestion: { id: "q1", question: "?" } }));
   store.saveJob(job("job_legacy"));
 
-  createRuntime(t, dataDir);
+  createRuntime(t, dataDir, { staleConfirmMs: 0 });
 
   assert.equal(store.loadJob("job_live").status, "running");
   for (const id of ["job_deadpid", "job_stale", "job_legacy"]) {
@@ -84,7 +86,7 @@ test("cancelling a worker whose process is gone records it as interrupted", asyn
   const dataDir = tempDir(t, "af-mp-data-");
   const store = new StateStore(dataDir);
   const runtime = createRuntime(t, dataDir);
-  const gone = registerInstance(dataDir, "dddddddd", { ageMs: 10 * 60_000 });
+  const gone = registerInstance(dataDir, "dddddddd", { pid: 2 ** 22 + 7 });
   store.saveJob(job("job_orphan", { owner: gone }));
 
   const res = await runtime.cancelJob({ jobId: "job_orphan" });
@@ -169,3 +171,137 @@ test("the hook records which fields Antigravity sends, without the user's text",
   assert.ok(diag.hooks[0].keys.includes("lastUserInput"));
   assert.doesNotMatch(raw, /billing/);
 });
+
+test("after the Mac sleeps, a live owner with a stale heartbeat is not cancelled at once", async t => {
+  const dataDir = tempDir(t, "af-mp-data-");
+  const store = new StateStore(dataDir);
+  // Wall clock jumped past the heartbeat, but the owner's pid is still running.
+  const sleepy = registerInstance(dataDir, "eeeeeeee", { ageMs: 10 * 60_000 });
+  store.saveJob(job("job_sleepy", { owner: sleepy }));
+  const runtime = createRuntime(t, dataDir, { staleConfirmMs: 150 });
+  assert.equal(store.loadJob("job_sleepy").status, "running", "first stale sighting is not enough");
+
+  // The owner wakes and beats: still alive.
+  registerInstance(dataDir, "eeeeeeee");
+  runtime._sweepOrphans(true);
+  assert.equal(store.loadJob("job_sleepy").status, "running");
+
+  // It stops beating for longer than the confirmation window: now it is orphaned.
+  registerInstance(dataDir, "eeeeeeee", { ageMs: 10 * 60_000 });
+  runtime._sweepOrphans(true);
+  await new Promise(r => setTimeout(r, 200));
+  runtime._sweepOrphans(true);
+  assert.equal(store.loadJob("job_sleepy").status, "cancelled");
+});
+
+test("late events for a cancelled turn do not overwrite a turn another process started", async t => {
+  const dataDir = tempDir(t, "af-mp-data-");
+  const work = tempDir(t, "af-mp-work-");
+  const store = new StateStore(dataDir);
+  const runtime = createRuntime(t, dataDir);
+  const started = await runtime.startTask({ prompt: "SLOW_CANCEL hold", cwd: work, enableAskParent: false });
+  await runtime.cancelJob({ jobId: started.jobId });
+
+  const other = registerInstance(dataDir, "aaaaaaaa");
+  store.updateJob(started.jobId, j => {
+    j.status = "running";
+    j.owner = other;
+    j.turnCount = 2;
+  });
+  runtime._handleCodexNotification({
+    method: "turn/completed",
+    params: { threadId: started.threadId, turn: { id: "late", status: "interrupted" } }
+  });
+  const now = store.loadJob(started.jobId);
+  assert.equal(now.status, "running");
+  assert.equal(now.owner.instanceId, "aaaaaaaa");
+});
+
+test("continuing a thread another process ran resumes it instead of reusing a stale copy", async t => {
+  const dataDir = tempDir(t, "af-mp-data-");
+  const work = tempDir(t, "af-mp-work-");
+  const store = new StateStore(dataDir);
+  const runtime = createRuntime(t, dataDir);
+  const first = await runtime.startTask({ prompt: "first turn", cwd: work, enableAskParent: false });
+  await runtime.waitJob({ jobId: first.jobId, timeoutSec: 10 });
+
+  // Another process ran turn 2 and finished.
+  const other = registerInstance(dataDir, "aaaaaaaa");
+  store.updateJob(first.jobId, j => {
+    j.owner = other;
+    j.turnCount = 2;
+  });
+
+  const methods = [];
+  const request = runtime.client.request.bind(runtime.client);
+  runtime.client.request = (method, ...rest) => {
+    methods.push(method);
+    return request(method, ...rest);
+  };
+  const third = await runtime.continueTask({ jobId: first.jobId, prompt: "turn three" });
+  assert.equal(third.turnCount ?? store.loadJob(first.jobId).turnCount, 3);
+  assert.deepEqual(methods.slice(0, 2), ["thread/resume", "turn/start"]);
+  assert.equal(store.loadJob(first.jobId).owner.instanceId, runtime.instanceId);
+});
+
+test("two follow-ups on the same finished thread: exactly one starts a turn", async t => {
+  const dataDir = tempDir(t, "af-mp-data-");
+  const work = tempDir(t, "af-mp-work-");
+  const runtime = createRuntime(t, dataDir);
+  const first = await runtime.startTask({ prompt: "first turn", cwd: work, enableAskParent: false });
+  await runtime.waitJob({ jobId: first.jobId, timeoutSec: 10 });
+
+  const results = await Promise.allSettled([
+    runtime.continueTask({ jobId: first.jobId, prompt: "a" }),
+    runtime.continueTask({ jobId: first.jobId, prompt: "b" })
+  ]);
+  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+  assert.match(results.find(r => r.status === "rejected").reason.message, /currently "running"/);
+});
+
+test("marking a report as read never rewrites a newer turn", t => {
+  const dataDir = tempDir(t, "af-mp-data-");
+  const store = new StateStore(dataDir);
+  store.saveJob(job("job_turns", { status: "running", turnCount: 2 }));
+  store.markEndingNoticed("job_turns");
+  store.markDelivered("job_turns");
+  const j = store.loadJob("job_turns");
+  assert.equal(j.status, "running");
+  assert.equal(j.endingNoticedAt ?? null, null);
+  assert.equal(j.reportDeliveredAt ?? null, null);
+});
+
+test("a lock held by a dead process is reclaimed at once, and a holder never removes someone else's lock", t => {
+  const dataDir = tempDir(t, "af-mp-data-");
+  const lock = path.join(dataDir, "y.lock");
+  fs.writeFileSync(lock, `${2 ** 22 + 7}\n`); // fresh, but its holder is gone
+  const t0 = performance.now();
+  assert.equal(withFileLock(lock, () => "ran"), "ran");
+  assert.ok(performance.now() - t0 < 500, "dead holder's lock should not be waited out");
+
+  withFileLock(lock, () => {
+    // Someone reaped ours and took a new lock while we were inside.
+    fs.rmSync(lock);
+    fs.writeFileSync(lock, "1\n");
+  });
+  assert.equal(fs.existsSync(lock), true, "the other holder's lock must survive our release");
+});
+
+test("diagnostics keep identifiers but not text or secrets", () => {
+  const out = describe({
+    conversationId: "ec33ebf9-0cba-4100-8142-c61503f6c587",
+    hookEventName: "PreInvocation",
+    transcriptPath: "/Users/me/.gemini/antigravity/transcript.jsonl",
+    prompt: "fix the billing bug",
+    accessToken: "abc123",
+    nested: { authorization: "Bearer x", note: "short words here" }
+  });
+  assert.equal(out.conversationId, "ec33ebf9-0cba-4100-8142-c61503f6c587");
+  assert.equal(out.hookEventName, "PreInvocation");
+  assert.equal(out.transcriptPath, "/Users/me/.gemini/antigravity/transcript.jsonl");
+  assert.equal(out.prompt, "<text 19 chars>");
+  assert.match(out.accessToken, /^<redacted/);
+  assert.match(out.nested.authorization, /^<redacted/);
+  assert.equal(out.nested.note, "<text 16 chars>");
+});
+

@@ -12,7 +12,8 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { describeHookPayload, recordHostDiagnostic } from "../server/lib/host-diagnostics.mjs";
+import { describe, describeHookPayload, recordHostDiagnostic } from "../server/lib/host-diagnostics.mjs";
+import { InstanceRegistry } from "../server/lib/instances.mjs";
 import { StateStore, safeReadJson } from "../server/lib/state-store.mjs";
 import { stripTerminalControl, truncateText } from "../server/lib/report.mjs";
 
@@ -52,6 +53,7 @@ export async function runPreInvocationHook(rawStdin, env = process.env) {
   } catch {
     return {};
   }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) payload = {};
 
   const dataDir =
     env.ANTI_FUGATO_DATA_DIR ||
@@ -60,14 +62,14 @@ export async function runPreInvocationHook(rawStdin, env = process.env) {
 
   // Diagnostics: which fields Antigravity sends (conversation ids, subagent links).
   // One entry per conversation and payload shape; the user's text is reduced to a length.
-  if (fs.existsSync(dataDir)) {
-    const described = describeHookPayload(payload);
-    recordHostDiagnostic(
-      dataDir,
-      "hooks",
-      `${payload.hookEventName ?? "PreInvocation"}|${payload.conversationId ?? "-"}|${described.keys.join(",")}`,
-      described
-    );
+  try {
+    if (fs.existsSync(dataDir)) {
+      const described = describeHookPayload(payload);
+      const signature = JSON.stringify([describe(payload.hookEventName), describe(payload.conversationId), described.keys]);
+      recordHostDiagnostic(dataDir, "hooks", signature, described);
+    }
+  } catch {
+    // diagnostics never block the reminders below
   }
 
   const indexPath = path.join(dataDir, "index.json");
@@ -86,8 +88,10 @@ export async function runPreInvocationHook(rawStdin, env = process.env) {
   const notices = [];
 
   // 1. Urgent: workers currently paused asking the parent a question
+  // A worker whose server process is gone can no longer take an answer.
+  const instances = new InstanceRegistry(dataDir);
   const asking = scoped
-    .filter(j => j.status === "needs_answer" && j.pendingQuestion?.id)
+    .filter(j => j.status === "needs_answer" && j.pendingQuestion?.id && instances.isAlive(j.owner))
     .slice(0, MAX_NOTICES);
 
   for (const j of asking) {
