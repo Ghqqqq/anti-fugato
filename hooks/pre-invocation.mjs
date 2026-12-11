@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { describeHookPayload, recordHostDiagnostic } from "../server/lib/host-diagnostics.mjs";
 import { StateStore, safeReadJson } from "../server/lib/state-store.mjs";
 import { stripTerminalControl, truncateText } from "../server/lib/report.mjs";
 
@@ -56,6 +57,18 @@ export async function runPreInvocationHook(rawStdin, env = process.env) {
     env.ANTI_FUGATO_DATA_DIR ||
     env.PLUGIN_DATA ||
     path.join(os.homedir(), ".gemini", "anti-fugato-data");
+
+  // Diagnostics: which fields Antigravity sends (conversation ids, subagent links).
+  // One entry per conversation and payload shape; the user's text is reduced to a length.
+  if (fs.existsSync(dataDir)) {
+    const described = describeHookPayload(payload);
+    recordHostDiagnostic(
+      dataDir,
+      "hooks",
+      `${payload.hookEventName ?? "PreInvocation"}|${payload.conversationId ?? "-"}|${described.keys.join(",")}`,
+      described
+    );
+  }
 
   const indexPath = path.join(dataDir, "index.json");
   if (!fs.existsSync(indexPath)) {

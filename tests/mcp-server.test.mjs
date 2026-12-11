@@ -148,4 +148,17 @@ test("MCP Server exposes model tools, app-only tools, and ui:// Live App resourc
   assert.equal(pollRes.structuredContent.rooms.length, 1);
   assert.equal(pollRes.structuredContent.rooms[0].postCount, 2);
   assert.equal(pollRes.structuredContent.journal.length, 1);
+
+  // 7. Host diagnostics: client info and tool-call metadata shapes, never arguments
+  await client.callTool({
+    name: "app_report_host_context",
+    arguments: { context: { theme: "dark", toolInfo: { id: 7 }, styles: { variableCount: 40 } } }
+  });
+  const diag = JSON.parse(fs.readFileSync(path.join(dataDir, "diagnostics", "host-metadata.json"), "utf8"));
+  assert.equal(diag.clients[0].clientInfo.name, "anti-fugato-test-client");
+  const startCall = diag.toolCalls.find(c => c.tool === "codex_start");
+  assert.ok(startCall, "codex_start call shape not recorded");
+  assert.ok(startCall.extraKeys.includes("requestId"));
+  assert.doesNotMatch(JSON.stringify(diag), /Verify MCP tool path/);
+  assert.equal(diag.hostContexts[0].context.toolInfo.id, 7);
 });

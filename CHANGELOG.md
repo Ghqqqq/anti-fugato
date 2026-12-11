@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.1
+
+Several Antigravity clients (the app, an IDE window, the `agy` CLI) each start
+their own Anti-Fugato server, and all of them share one data directory. They
+now stay out of each other's way.
+
+- **No more false cancellations.** Each job records the server process that
+  owns it. A starting server only interrupts jobs whose owning process has
+  exited, instead of every running job in the shared directory.
+- **Up-to-date views of other clients' workers.** Codex Live, `codex_status`
+  and `codex_wait` read workers owned by another process from disk, so their
+  progress and results show up instead of a stale copy.
+- **Clear refusals.** Answering, steering or cancelling a worker that another
+  client drives now says so; cancelling one whose process is gone records it
+  as interrupted. Following up on a finished thread works from any client.
+- **No lost updates.** Writes to the shared job index and journal take a file
+  lock, and worker names stay unique across processes.
+- **Host diagnostics.** The server and hook record which fields Antigravity
+  sends (MCP client info, tool-call metadata, hook payload fields, Codex Live
+  host context) in `${PLUGIN_DATA}/diagnostics/host-metadata.json`: keys, ids
+  and short values only, never prompts, tool arguments or the user's text.
+  This is groundwork for scoping Codex Live to the current conversation.
+
 ## 0.3.0
 
 Codex Live is rebuilt from scratch.

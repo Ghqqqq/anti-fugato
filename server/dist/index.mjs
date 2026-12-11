@@ -3259,8 +3259,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path7) {
-      let input = path7;
+    function removeDotSegments(path9) {
+      let input = path9;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -3334,11 +3334,11 @@ var require_utils = __commonJS({
       }
       return output.join("");
     }
-    function removeDotSegmentsRelative(path7) {
-      if (path7 === "" || path7[0] === "/") {
-        return removeDotSegments(path7);
+    function removeDotSegmentsRelative(path9) {
+      if (path9 === "" || path9[0] === "/") {
+        return removeDotSegments(path9);
       }
-      const segments = path7.split("/");
+      const segments = path9.split("/");
       const last = segments.length - 1;
       const output = [];
       let trailingDirectory = false;
@@ -3701,8 +3701,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path7 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path7 && path7 !== "/" ? path7 : void 0;
+        const path9 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path9 && path9 !== "/" ? path9 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -7239,12 +7239,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs8, exportName) {
+    function addFormats(ajv, list, fs9, exportName) {
       var _a;
       var _b;
       (_a = (_b = ajv.opts.code).formats) !== null && _a !== void 0 ? _a : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs8[f]);
+        ajv.addFormat(f, fs9[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -7253,9 +7253,9 @@ var require_dist = __commonJS({
 });
 
 // server/index.mjs
-import fs7 from "node:fs";
-import path6 from "node:path";
-import process5 from "node:process";
+import fs8 from "node:fs";
+import path8 from "node:path";
+import process6 from "node:process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // node_modules/zod/v3/external.js
@@ -7736,8 +7736,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path7, errorMaps, issueData } = params;
-  const fullPath = [...path7, ...issueData.path || []];
+  const { data, path: path9, errorMaps, issueData } = params;
+  const fullPath = [...path9, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -7853,11 +7853,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path7, key) {
+  constructor(parent, value, path9, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path7;
+    this._path = path9;
     this._key = key;
   }
   get path() {
@@ -11495,10 +11495,10 @@ function assignProp(target, prop, value) {
     configurable: true
   });
 }
-function getElementAtPath(obj, path7) {
-  if (!path7)
+function getElementAtPath(obj, path9) {
+  if (!path9)
     return obj;
-  return path7.reduce((acc, key) => acc?.[key], obj);
+  return path9.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -11818,11 +11818,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path7, issues) {
+function prefixIssues(path9, issues) {
   return issues.map((iss) => {
     var _a;
     (_a = iss).path ?? (_a.path = []);
-    iss.path.unshift(path7);
+    iss.path.unshift(path9);
     return iss;
   });
 }
@@ -15235,11 +15235,11 @@ function normalizeObjectSchema(schema) {
   }
   return void 0;
 }
-function getDotPath(path7) {
-  if (path7.length === 0) {
+function getDotPath(path9) {
+  if (path9.length === 0) {
     return "object root";
   }
-  return path7.reduce((acc, seg, index) => {
+  return path9.reduce((acc, seg, index) => {
     if (index === 0) {
       return String(seg);
     }
@@ -21568,13 +21568,13 @@ var StdioServerTransport = class {
 };
 
 // server/lib/codex-runtime.mjs
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 import { EventEmitter } from "node:events";
-import fs6 from "node:fs";
+import fs7 from "node:fs";
 import net from "node:net";
 import os2 from "node:os";
-import path5 from "node:path";
-import process4 from "node:process";
+import path6 from "node:path";
+import process5 from "node:process";
 import { fileURLToPath } from "node:url";
 
 // server/lib/app-server-client.mjs
@@ -22176,6 +22176,47 @@ function atomicWriteJson(filePath, data) {
 `, { encoding: "utf8", mode: 384 });
   fs3.renameSync(tmpPath, filePath);
 }
+var LOCK_STALE_MS = 1e4;
+var LOCK_WAIT_MS = 2e3;
+var sleepCell = new Int32Array(new SharedArrayBuffer(4));
+function sleepSync(ms) {
+  Atomics.wait(sleepCell, 0, 0, ms);
+}
+function withFileLock(lockPath, fn) {
+  ensureDir(path2.dirname(lockPath));
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = fs3.openSync(lockPath, "wx", 384);
+    } catch (err) {
+      if (err?.code !== "EEXIST") break;
+      let age = 0;
+      try {
+        age = Date.now() - fs3.statSync(lockPath).mtimeMs;
+      } catch {
+        continue;
+      }
+      if (age > LOCK_STALE_MS) {
+        fs3.rmSync(lockPath, { force: true });
+        continue;
+      }
+      if (Date.now() >= deadline) break;
+      sleepSync(5 + Math.floor(Math.random() * 20));
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (fd !== null) {
+      try {
+        fs3.closeSync(fd);
+      } catch {
+      }
+      fs3.rmSync(lockPath, { force: true });
+    }
+  }
+}
 function safeReadJson(filePath, fallback = null) {
   try {
     const raw = fs3.readFileSync(filePath, "utf8");
@@ -22195,6 +22236,7 @@ function summarizeJobForIndex(job) {
     effort: job.effort ?? null,
     sandbox: job.sandbox ?? null,
     cwd: job.cwd ?? null,
+    owner: job.owner ? { instanceId: job.owner.instanceId, pid: job.owner.pid } : null,
     threadId: job.threadId ?? null,
     turnId: job.turnId ?? null,
     turnCount: job.turnCount ?? 1,
@@ -22225,6 +22267,8 @@ var StateStore = class {
     this.jobsDir = path2.join(this.dataDir, "jobs");
     this.indexPath = path2.join(this.dataDir, "index.json");
     this.journalPath = path2.join(this.dataDir, "journal.json");
+    this.indexLockPath = path2.join(this.dataDir, "index.lock");
+    this.journalLockPath = path2.join(this.dataDir, "journal.lock");
     ensureDir(this.jobsDir);
   }
   jobPath(jobId) {
@@ -22267,6 +22311,9 @@ var StateStore = class {
     return this.saveJob(job);
   }
   _updateIndexWith(job) {
+    withFileLock(this.indexLockPath, () => this._updateIndexUnlocked(job));
+  }
+  _updateIndexUnlocked(job) {
     const existing = this.listIndex();
     const summary = summarizeJobForIndex(job);
     const filtered = existing.filter((entry) => entry && entry.id !== job.id);
@@ -22289,6 +22336,9 @@ var StateStore = class {
     return entries.filter((e) => !e.cwd || path2.resolve(e.cwd) === norm);
   }
   appendJournalEntry(entry) {
+    return withFileLock(this.journalLockPath, () => this._appendJournalUnlocked(entry));
+  }
+  _appendJournalUnlocked(entry) {
     const data = safeReadJson(this.journalPath, { version: 1, entries: [] });
     const entries = Array.isArray(data?.entries) ? data.entries : [];
     const record2 = {
@@ -22950,6 +23000,12 @@ var WorkerNameAllocator = class {
     this.used = new Set(existingNames.map((n) => String(n).toLowerCase()));
     this.cursor = Math.floor(Math.random() * SCIENTIST_NAMES.length);
   }
+  /** Mark names taken elsewhere (for example by another server process) as used. */
+  observe(names = []) {
+    for (const n of names) {
+      if (n) this.used.add(String(n).toLowerCase());
+    }
+  }
   allocate(requestedName = null) {
     const clean = sanitizeWorkerName(requestedName);
     if (clean) {
@@ -23093,14 +23149,108 @@ function resolveDispatchProfile({ role, model, effort, sandbox, env = process.en
   };
 }
 
+// server/lib/instances.mjs
+import crypto3 from "node:crypto";
+import fs6 from "node:fs";
+import path5 from "node:path";
+import process4 from "node:process";
+var HEARTBEAT_MS = 2e4;
+var OWNER_STALE_MS = 9e4;
+var PRUNE_AFTER_MS = 24 * 60 * 60 * 1e3;
+var VALID_ID = /^[a-f0-9]{8,32}$/;
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process4.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+var InstanceRegistry = class {
+  constructor(dataDir, { heartbeatMs = HEARTBEAT_MS, staleMs = OWNER_STALE_MS } = {}) {
+    this.dir = path5.join(path5.resolve(dataDir), "instances");
+    this.heartbeatMs = heartbeatMs;
+    this.staleMs = staleMs;
+    this.self = {
+      instanceId: crypto3.randomBytes(6).toString("hex"),
+      pid: process4.pid,
+      startedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.timer = null;
+  }
+  file(instanceId) {
+    if (!VALID_ID.test(String(instanceId))) return null;
+    return path5.join(this.dir, `${instanceId}.json`);
+  }
+  start() {
+    ensureDir(this.dir);
+    this.beat();
+    this.prune();
+    this.timer = setInterval(() => this.beat(), this.heartbeatMs);
+    this.timer.unref?.();
+  }
+  beat() {
+    try {
+      atomicWriteJson(this.file(this.self.instanceId), { ...this.self, heartbeatAt: (/* @__PURE__ */ new Date()).toISOString() });
+    } catch {
+    }
+  }
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    try {
+      fs6.rmSync(this.file(this.self.instanceId), { force: true });
+    } catch {
+    }
+  }
+  /** True when `owner` names this process or another process with a fresh heartbeat. */
+  isAlive(owner) {
+    if (!owner?.instanceId) return false;
+    if (owner.instanceId === this.self.instanceId) return true;
+    const file = this.file(owner.instanceId);
+    if (!file) return false;
+    const rec = safeReadJson(file, null);
+    if (!rec) return false;
+    const beatAt = Date.parse(rec.heartbeatAt || "");
+    if (!Number.isFinite(beatAt) || Date.now() - beatAt > this.staleMs) return false;
+    return pidAlive(rec.pid);
+  }
+  /** Drop heartbeat files of processes that are long gone. */
+  prune() {
+    let names = [];
+    try {
+      names = fs6.readdirSync(this.dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      const file = path5.join(this.dir, name);
+      const rec = safeReadJson(file, null);
+      const beatAt = Date.parse(rec?.heartbeatAt || "");
+      const dead = !rec || !Number.isFinite(beatAt) || Date.now() - beatAt > PRUNE_AFTER_MS || !pidAlive(rec.pid);
+      if (dead && rec?.instanceId !== this.self.instanceId) {
+        try {
+          fs6.rmSync(file, { force: true });
+        } catch {
+        }
+      }
+    }
+  }
+};
+
 // server/lib/codex-runtime.mjs
 var BUNDLED_BRIDGE_SCRIPT = fileURLToPath(new URL("./parent-bridge-mcp.mjs", import.meta.url));
 var DEV_BRIDGE_SCRIPT = fileURLToPath(new URL("../parent-bridge-mcp.mjs", import.meta.url));
-var PARENT_BRIDGE_SCRIPT = fs6.existsSync(BUNDLED_BRIDGE_SCRIPT) ? BUNDLED_BRIDGE_SCRIPT : DEV_BRIDGE_SCRIPT;
+var PARENT_BRIDGE_SCRIPT = fs7.existsSync(BUNDLED_BRIDGE_SCRIPT) ? BUNDLED_BRIDGE_SCRIPT : DEV_BRIDGE_SCRIPT;
 var PARENT_BRIDGE_SERVER = "anti_fugato_parent";
 var MAX_WAIT_SEC = 120;
 var DEFAULT_WAIT_SEC = 45;
 var QUESTION_TIMEOUT_MS = 9e5;
+var ACTIVE_STATUSES = /* @__PURE__ */ new Set(["running", "queued", "needs_answer"]);
+var ORPHAN_SWEEP_MS = 1e4;
+var FOREIGN_WAIT_POLL_MS = 1e3;
 function countDiffLines(diffText) {
   if (typeof diffText !== "string" || !diffText) return { added: 0, removed: 0 };
   let added = 0;
@@ -23122,48 +23272,41 @@ function nowIso2() {
 var CodexRuntime = class extends EventEmitter {
   constructor(options = {}) {
     super();
-    this.dataDir = path5.resolve(
-      options.dataDir || process4.env.ANTI_FUGATO_DATA_DIR || path5.join(os2.homedir(), ".gemini", "anti-fugato-data")
+    this.dataDir = path6.resolve(
+      options.dataDir || process5.env.ANTI_FUGATO_DATA_DIR || path6.join(os2.homedir(), ".gemini", "anti-fugato-data")
     );
-    this.codexBin = options.codexBin || process4.env.ANTI_FUGATO_CODEX_BIN || "codex";
+    this.codexBin = options.codexBin || process5.env.ANTI_FUGATO_CODEX_BIN || "codex";
     this.codexArgs = options.codexArgs || ["app-server"];
-    this.codexHome = options.codexHome || process4.env.ANTI_FUGATO_CODEX_HOME || null;
+    this.codexHome = options.codexHome || process5.env.ANTI_FUGATO_CODEX_HOME || null;
     this.questionTimeoutMs = options.questionTimeoutMs || QUESTION_TIMEOUT_MS;
     this.store = new StateStore(this.dataDir);
     this.forum = new ForumStore(this.dataDir);
     const existingNames = this.store.listIndex().map((j) => j.workerName).filter(Boolean);
     this.nameAllocator = new WorkerNameAllocator(existingNames);
+    this.instances = new InstanceRegistry(this.dataDir, options.instanceOptions);
+    this.instances.start();
+    this.owner = this.instances.self;
+    this.instanceId = this.owner.instanceId;
+    this._lastSweepAt = 0;
     this.jobs = /* @__PURE__ */ new Map();
     this.threadToJob = /* @__PURE__ */ new Map();
     this.pendingQuestionResolvers = /* @__PURE__ */ new Map();
-    for (const summary of this.store.listIndex().slice(0, 50)) {
-      const full = this.store.loadJob(summary.id);
-      if (full) {
-        if (full.status === "running" || full.status === "queued" || full.status === "needs_answer") {
-          full.status = "cancelled";
-          full.pendingQuestion = null;
-          full.error = full.error || "Previous MCP server process restarted while this job was active.";
-          full.completedAt = full.completedAt || nowIso2();
-          this.store.saveJob(full);
-        }
-        this.jobs.set(full.id, full);
-      }
-    }
+    this._sweepOrphans(true);
     this.client = null;
     this.connectPromise = null;
     this.loadedThreads = /* @__PURE__ */ new Set();
     this.modelsCache = null;
     this.ipcServer = null;
     this.ipcSocketPath = null;
-    this.ipcToken = crypto3.randomBytes(24).toString("hex");
+    this.ipcToken = crypto4.randomBytes(24).toString("hex");
   }
   async ensureIpcServer() {
     if (this.ipcServer) return this.ipcSocketPath;
-    const sockDir = path5.join(os2.tmpdir(), "anti-fugato-ipc");
-    fs6.mkdirSync(sockDir, { recursive: true, mode: 448 });
-    const sockPath = path5.join(sockDir, `af-${process4.pid}-${crypto3.randomBytes(4).toString("hex")}.sock`);
+    const sockDir = path6.join(os2.tmpdir(), "anti-fugato-ipc");
+    fs7.mkdirSync(sockDir, { recursive: true, mode: 448 });
+    const sockPath = path6.join(sockDir, `af-${process5.pid}-${crypto4.randomBytes(4).toString("hex")}.sock`);
     try {
-      fs6.unlinkSync(sockPath);
+      fs7.unlinkSync(sockPath);
     } catch {
     }
     await new Promise((resolve, reject) => {
@@ -23171,7 +23314,7 @@ var CodexRuntime = class extends EventEmitter {
       server.once("error", reject);
       server.listen(sockPath, () => {
         try {
-          fs6.chmodSync(sockPath, 384);
+          fs7.chmodSync(sockPath, 384);
         } catch {
         }
         this.ipcServer = server;
@@ -23263,7 +23406,7 @@ var CodexRuntime = class extends EventEmitter {
 `);
       return;
     }
-    const questionId = `q_${crypto3.randomBytes(4).toString("hex")}`;
+    const questionId = `q_${crypto4.randomBytes(4).toString("hex")}`;
     const createdAt = nowIso2();
     const expiresAt = new Date(Date.now() + this.questionTimeoutMs).toISOString();
     const questionObj = {
@@ -23413,7 +23556,7 @@ var CodexRuntime = class extends EventEmitter {
         ANTI_FUGATO_MEMBER_NAME: roundtable.memberName
       } : {}
     };
-    if (process4.env.TMPDIR) env.TMPDIR = process4.env.TMPDIR;
+    if (process5.env.TMPDIR) env.TMPDIR = process5.env.TMPDIR;
     const enabledTools = hasRoundtable ? ["ask_parent", "forum_read", "forum_post"] : ["ask_parent"];
     const toolsApproval = hasRoundtable ? {
       ask_parent: { approval_mode: "approve" },
@@ -23423,7 +23566,7 @@ var CodexRuntime = class extends EventEmitter {
     return {
       mcp_servers: {
         [PARENT_BRIDGE_SERVER]: {
-          command: process4.execPath,
+          command: process5.execPath,
           args: [PARENT_BRIDGE_SCRIPT],
           env,
           enabled: true,
@@ -23446,6 +23589,63 @@ var CodexRuntime = class extends EventEmitter {
     if (job.activity.length > 500) {
       job.activity = job.activity.slice(-500);
     }
+  }
+  /**
+   * Interrupt active jobs whose owning server process has exited (crash, window
+   * closed, plugin reload). Jobs owned by another live process are left alone.
+   */
+  _sweepOrphans(force = false) {
+    const now = Date.now();
+    if (!force && now - this._lastSweepAt < ORPHAN_SWEEP_MS) return;
+    this._lastSweepAt = now;
+    for (const summary of this.store.listIndex()) {
+      if (!ACTIVE_STATUSES.has(summary.status)) continue;
+      if (this.instances.isAlive(summary.owner)) continue;
+      const full = this.store.loadJob(summary.id);
+      if (!full || !ACTIVE_STATUSES.has(full.status) || this.instances.isAlive(full.owner)) continue;
+      full.status = "cancelled";
+      full.pendingQuestion = null;
+      full.error = full.error || "The Anti-Fugato server process running this worker exited before it finished.";
+      full.completedAt = full.completedAt || nowIso2();
+      full.updatedAt = nowIso2();
+      this.store.saveJob(full);
+    }
+  }
+  /** True when this process drives the job's Codex thread. */
+  _isLocal(job) {
+    return Boolean(job) && job.owner?.instanceId === this.instanceId && this.jobs.get(job.id) === job;
+  }
+  /**
+   * The current copy of a job: the in-memory object for jobs this process owns,
+   * otherwise a fresh read from disk (another process may be updating it).
+   */
+  _getJob(jobId) {
+    const mem = this.jobs.get(jobId);
+    if (mem && ACTIVE_STATUSES.has(mem.status) && mem.owner?.instanceId === this.instanceId) return mem;
+    const disk = this.store.loadJob(jobId);
+    if (!disk) return mem ?? null;
+    if (mem) {
+      if (disk.owner?.instanceId === this.instanceId) return mem;
+      this.jobs.delete(jobId);
+    }
+    return disk;
+  }
+  /** Refuse live actions on a job another process drives; interrupt it if that process is gone. */
+  _assertDrivable(job, action) {
+    if (this._isLocal(job) || !ACTIVE_STATUSES.has(job.status)) return;
+    if (this.instances.isAlive(job.owner)) {
+      throw new Error(
+        `Worker ${job.workerName} (${job.id}) is running in another Anti-Fugato server process (another Antigravity window or the agy CLI, pid ${job.owner?.pid ?? "unknown"}). ${action} it from there.`
+      );
+    }
+    this._sweepOrphans(true);
+    throw new Error(
+      `Worker ${job.workerName} (${job.id}) was interrupted: the server process running it has exited. Use codex_continue to resume its thread.`
+    );
+  }
+  _allocateName(requested) {
+    this.nameAllocator.observe(this.store.listIndex().map((j) => j.workerName));
+    return this.nameAllocator.allocate(requested);
   }
   _persistAndNotify(job, eventType = "activity") {
     this.store.saveJob(job);
@@ -23682,17 +23882,14 @@ var CodexRuntime = class extends EventEmitter {
     entry.reject(err);
   }
   resolveJob(jobIdOrName) {
-    if (!jobIdOrName) return null;
-    if (this.jobs.has(jobIdOrName)) return this.jobs.get(jobIdOrName);
-    const target = String(jobIdOrName).trim().toLowerCase();
-    const matches = [...this.jobs.values()].filter((j) => j.workerName?.toLowerCase() === target || j.threadId === jobIdOrName).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
-    if (matches.length > 0) return matches[0];
-    const loaded = this.store.loadJob(jobIdOrName);
-    if (loaded) {
-      this.jobs.set(loaded.id, loaded);
-      return loaded;
-    }
-    return null;
+    const key = String(jobIdOrName ?? "").trim();
+    if (!key) return null;
+    const direct = this._getJob(key);
+    if (direct) return direct;
+    const target = key.toLowerCase();
+    const seen = /* @__PURE__ */ new Set();
+    const matches = [...this.jobs.values(), ...this.store.listIndex()].filter((j) => j && !seen.has(j.id) && seen.add(j.id)).filter((j) => j.workerName?.toLowerCase() === target || j.threadId === key).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    return matches.length > 0 ? this._getJob(matches[0].id) : null;
   }
   async listModels() {
     if (this.modelsCache && Date.now() - this.modelsCache.fetchedAt < 6e4) {
@@ -23729,8 +23926,8 @@ var CodexRuntime = class extends EventEmitter {
     if (typeof prompt !== "string" || !prompt.trim()) {
       throw new Error("`prompt` must be a non-empty string.");
     }
-    const resolvedCwd = path5.resolve(cwd || process4.cwd());
-    if (!fs6.existsSync(resolvedCwd)) {
+    const resolvedCwd = path6.resolve(cwd || process5.cwd());
+    if (!fs7.existsSync(resolvedCwd)) {
       throw new Error(`Working directory does not exist: ${resolvedCwd}`);
     }
     let roundtableBinding = null;
@@ -23755,8 +23952,8 @@ var CodexRuntime = class extends EventEmitter {
       memberInstructions = buildMemberSystemInstructions(room.roomId, member);
     }
     const profile = resolveDispatchProfile({ role: effectiveRole, model, effort: effectiveEffort, sandbox });
-    const jobId = `job_${Date.now().toString(36)}_${crypto3.randomBytes(3).toString("hex")}`;
-    const workerName = this.nameAllocator.allocate(effectiveName);
+    const jobId = `job_${Date.now().toString(36)}_${crypto4.randomBytes(3).toString("hex")}`;
+    const workerName = this._allocateName(effectiveName);
     if (enableAskParent || roundtableBinding) {
       await this.ensureIpcServer();
     }
@@ -23764,6 +23961,7 @@ var CodexRuntime = class extends EventEmitter {
     const job = {
       id: jobId,
       workerName,
+      owner: this.owner,
       kind: roundtableBinding ? "roundtable" : "task",
       roundtable: roundtableBinding,
       status: "queued",
@@ -23884,6 +24082,8 @@ var CodexRuntime = class extends EventEmitter {
     job._cancelRequested = false;
     job.startedAt = nowIso2();
     job.updatedAt = job.startedAt;
+    job.owner = this.owner;
+    this.jobs.set(job.id, job);
     this.threadToJob.set(job.threadId, job.id);
     this._appendActivity(job, {
       type: "continued",
@@ -23929,13 +24129,20 @@ var CodexRuntime = class extends EventEmitter {
     }
   }
   async waitJob({ jobId, timeoutSec = DEFAULT_WAIT_SEC, includeDetails = false }) {
-    const job = this.resolveJob(jobId);
+    let job = this.resolveJob(jobId);
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
     const boundedTimeoutMs = Math.max(1, Math.min(MAX_WAIT_SEC, Number(timeoutSec) || DEFAULT_WAIT_SEC)) * 1e3;
     const isReadyToReturn = (j) => j.status === "completed" || j.status === "failed" || j.status === "cancelled" || j.status === "needs_answer";
-    if (!isReadyToReturn(job)) {
+    if (!isReadyToReturn(job) && !this._isLocal(job)) {
+      const deadline = Date.now() + boundedTimeoutMs;
+      while (!isReadyToReturn(job) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, Math.min(FOREIGN_WAIT_POLL_MS, Math.max(1, deadline - Date.now()))));
+        this._sweepOrphans();
+        job = this._getJob(job.id) || job;
+      }
+    } else if (!isReadyToReturn(job)) {
       await new Promise((resolve) => {
         const onEvent = ({ job: updated }) => {
           if (isReadyToReturn(updated)) {
@@ -23969,6 +24176,7 @@ var CodexRuntime = class extends EventEmitter {
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
+    this._assertDrivable(job, "Steer");
     if (job.status === "needs_answer") {
       throw new Error(
         `Worker ${job.workerName} is waiting on question ${job.pendingQuestion?.id}. Answer it with codex_answer first.`
@@ -24010,6 +24218,7 @@ var CodexRuntime = class extends EventEmitter {
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
+    this._assertDrivable(job, "Answer");
     if (job.status !== "needs_answer" || !job.pendingQuestion) {
       throw new Error(`Worker ${job.workerName} (${job.id}) has no pending question (status: ${job.status}).`);
     }
@@ -24060,7 +24269,7 @@ var CodexRuntime = class extends EventEmitter {
     effort = null,
     name = null
   }) {
-    const resolvedCwd = path5.resolve(cwd || process4.cwd());
+    const resolvedCwd = path6.resolve(cwd || process5.cwd());
     const targetInfo = resolveReviewTarget(resolvedCwd, { scope, base, commit });
     const profile = resolveDispatchProfile({
       role: mode === "adversarial" ? "verify" : "review",
@@ -24087,12 +24296,13 @@ var CodexRuntime = class extends EventEmitter {
       }
       return buildReportV2(job2 || report);
     }
-    const jobId = `rev_${Date.now().toString(36)}_${crypto3.randomBytes(3).toString("hex")}`;
-    const workerName = this.nameAllocator.allocate(name || "Reviewer");
+    const jobId = `rev_${Date.now().toString(36)}_${crypto4.randomBytes(3).toString("hex")}`;
+    const workerName = this._allocateName(name || "Reviewer");
     const client = await this.ensureClient();
     const job = {
       id: jobId,
       workerName,
+      owner: this.owner,
       kind: "review",
       status: "queued",
       role: "review",
@@ -24173,6 +24383,12 @@ var CodexRuntime = class extends EventEmitter {
         status: job.status
       };
     }
+    if (!this._isLocal(job)) {
+      if (this.instances.isAlive(job.owner)) this._assertDrivable(job, "Cancel");
+      this._sweepOrphans(true);
+      const swept = this._getJob(job.id) || job;
+      return { ok: true, alreadyTerminal: true, jobId: swept.id, worker: swept.workerName, status: swept.status };
+    }
     job._cancelRequested = true;
     this._rejectPendingQuestion(job.id, new Error("Job cancelled by parent."));
     job.pendingQuestion = null;
@@ -24218,8 +24434,8 @@ var CodexRuntime = class extends EventEmitter {
       };
     }
     const index = this.store.listIndex();
-    const normCwd = cwd ? path5.resolve(cwd) : null;
-    const filtered = normCwd ? index.filter((j) => !j.cwd || path5.resolve(j.cwd) === normCwd) : index;
+    const normCwd = cwd ? path6.resolve(cwd) : null;
+    const filtered = normCwd ? index.filter((j) => !j.cwd || path6.resolve(j.cwd) === normCwd) : index;
     return {
       mode: "list",
       counts: {
@@ -24233,10 +24449,11 @@ var CodexRuntime = class extends EventEmitter {
     };
   }
   getLiveState() {
+    this._sweepOrphans();
     const index = this.store.listIndex();
     const jobsById = /* @__PURE__ */ new Map();
     const jobs = index.slice(0, 40).map((summary) => {
-      const full = this.jobs.get(summary.id) || this.store.loadJob(summary.id);
+      const full = this._getJob(summary.id);
       if (full) jobsById.set(full.id, full);
       if (!full) return summary;
       return {
@@ -24254,6 +24471,7 @@ var CodexRuntime = class extends EventEmitter {
     return {
       updatedAt: nowIso2(),
       dataDir: this.dataDir,
+      instance: { instanceId: this.instanceId, pid: this.owner.pid },
       counts: {
         running: jobs.filter((j) => j.status === "running" || j.status === "queued").length,
         needsAnswer: jobs.filter((j) => j.status === "needs_answer").length,
@@ -24266,6 +24484,7 @@ var CodexRuntime = class extends EventEmitter {
     };
   }
   async shutdown() {
+    this.instances.stop();
     for (const jobId of [...this.pendingQuestionResolvers.keys()]) {
       this._rejectPendingQuestion(jobId, new Error("Server shutting down."));
     }
@@ -24279,7 +24498,7 @@ var CodexRuntime = class extends EventEmitter {
     }
     if (this.ipcSocketPath) {
       try {
-        fs6.unlinkSync(this.ipcSocketPath);
+        fs7.unlinkSync(this.ipcSocketPath);
       } catch {
       }
       this.ipcSocketPath = null;
@@ -24287,13 +24506,67 @@ var CodexRuntime = class extends EventEmitter {
   }
 };
 
+// server/lib/host-diagnostics.mjs
+import path7 from "node:path";
+var MAX_ENTRIES = 40;
+var MAX_STRING = 200;
+var MAX_DEPTH = 3;
+function diagnosticsPath(dataDir) {
+  return path7.join(path7.resolve(dataDir), "diagnostics", "host-metadata.json");
+}
+function describe(value, depth = 0) {
+  if (value === null || value === void 0) return value ?? null;
+  if (typeof value === "string") return value.length <= MAX_STRING ? value : `<string ${value.length} chars>`;
+  if (typeof value === "number" || typeof value === "boolean") return value;
+  if (Array.isArray(value)) {
+    if (depth >= MAX_DEPTH) return `<array ${value.length}>`;
+    return value.slice(0, 5).map((v) => describe(v, depth + 1));
+  }
+  if (typeof value === "object") {
+    if (depth >= MAX_DEPTH) return `<object keys: ${Object.keys(value).slice(0, 20).join(", ")}>`;
+    const out = {};
+    for (const [k, v] of Object.entries(value).slice(0, 40)) {
+      if (typeof v === "function") continue;
+      out[k] = describe(v, depth + 1);
+    }
+    return out;
+  }
+  return `<${typeof value}>`;
+}
+function recordHostDiagnostic(dataDir, section, signature, entry) {
+  try {
+    const file = diagnosticsPath(dataDir);
+    withFileLock(`${file}.lock`, () => {
+      const data = safeReadJson(file, null) || { version: 1 };
+      const list = Array.isArray(data[section]) ? data[section] : [];
+      if (signature && list.some((e) => e?.signature === signature)) return;
+      list.unshift({ at: (/* @__PURE__ */ new Date()).toISOString(), signature: signature || null, ...entry });
+      data[section] = list.slice(0, MAX_ENTRIES);
+      data.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      atomicWriteJson(file, data);
+    });
+  } catch {
+  }
+}
+function describeToolExtra(extra) {
+  const e = extra && typeof extra === "object" ? extra : {};
+  return {
+    extraKeys: Object.keys(e).sort(),
+    meta: describe(e._meta ?? null),
+    sessionId: e.sessionId ?? null,
+    // Header names only: an HTTP transport could carry credentials in the values.
+    requestHeaderNames: e.requestInfo?.headers ? Object.keys(e.requestInfo.headers).sort() : null,
+    hasAuthInfo: Boolean(e.authInfo)
+  };
+}
+
 // server/index.mjs
 var LIVE_APP_URI = "ui://anti-fugato/live.html";
 var LIVE_APP_MIME = "text/html;profile=mcp-app";
 var BUNDLED_LIVE_HTML_PATH = fileURLToPath2(new URL("./live-app.html", import.meta.url));
 var DEV_LIVE_HTML_PATH = fileURLToPath2(new URL("./dist/live-app.html", import.meta.url));
 function resolveLiveHtmlPath() {
-  if (fs7.existsSync(BUNDLED_LIVE_HTML_PATH)) return BUNDLED_LIVE_HTML_PATH;
+  if (fs8.existsSync(BUNDLED_LIVE_HTML_PATH)) return BUNDLED_LIVE_HTML_PATH;
   return DEV_LIVE_HTML_PATH;
 }
 function parseCliArgs(argv) {
@@ -24315,10 +24588,10 @@ function parseCliArgs(argv) {
   return opts;
 }
 function readLiveAppHtml() {
-  const overridePath = process5.env.ANTI_FUGATO_LIVE_HTML;
-  const target = overridePath ? path6.resolve(overridePath) : resolveLiveHtmlPath();
-  if (fs7.existsSync(target)) {
-    return fs7.readFileSync(target, "utf8");
+  const overridePath = process6.env.ANTI_FUGATO_LIVE_HTML;
+  const target = overridePath ? path8.resolve(overridePath) : resolveLiveHtmlPath();
+  if (fs8.existsSync(target)) {
+    return fs8.readFileSync(target, "utf8");
   }
   return `<!doctype html><html><body style="font-family:system-ui;padding:16px"><h3>Anti-Fugato Live UI not built</h3><p>Run <code>npm run build:ui</code> in the plugin directory.</p></body></html>`;
 }
@@ -24335,12 +24608,40 @@ function toolErr(err) {
     content: [{ type: "text", text: `Error: ${message}` }]
   };
 }
+function instrumentHostDiagnostics(server, dataDir) {
+  server.server.oninitialized = () => {
+    const client = server.server.getClientVersion?.() ?? null;
+    const capabilities = server.server.getClientCapabilities?.() ?? null;
+    recordHostDiagnostic(dataDir, "clients", `${client?.name}@${client?.version}|${process6.pid}`, {
+      pid: process6.pid,
+      clientInfo: describe(client),
+      capabilities: describe(capabilities)
+    });
+  };
+  const seen = /* @__PURE__ */ new Map();
+  const register = server.registerTool.bind(server);
+  server.registerTool = (name, config2, callback) => register(name, config2, (...args) => {
+    try {
+      const info = describeToolExtra(args[args.length - 1]);
+      const signature = `${name}|${info.extraKeys.join(",")}|${JSON.stringify(info.meta)}`;
+      const shape = `${name}|${info.extraKeys.join(",")}|${Object.keys(info.meta || {}).sort().join(",")}`;
+      const count = seen.get(shape) || 0;
+      if (count < 3) {
+        seen.set(shape, count + 1);
+        recordHostDiagnostic(dataDir, "toolCalls", signature, { pid: process6.pid, tool: name, ...info });
+      }
+    } catch {
+    }
+    return callback(...args);
+  });
+}
 function createAntiFugatoServer(options = {}) {
   const runtime = new CodexRuntime(options);
   const server = new McpServer(
     { name: "anti-fugato", version: VERSION },
     { capabilities: { tools: {}, resources: {} } }
   );
+  instrumentHostDiagnostics(server, runtime.dataDir);
   server.registerResource(
     "codex-live-app",
     LIVE_APP_URI,
@@ -24819,6 +25120,26 @@ function createAntiFugatoServer(options = {}) {
     }
   );
   server.registerTool(
+    "app_report_host_context",
+    {
+      title: "Report Codex Live Host Context",
+      description: "App-only diagnostics: records the MCP App host context shape once per pane load.",
+      inputSchema: {
+        context: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args) => {
+      const ctx = args?.context || {};
+      recordHostDiagnostic(runtime.dataDir, "hostContexts", JSON.stringify(Object.keys(ctx).sort()) + JSON.stringify(describe(ctx)), {
+        pid: process6.pid,
+        keys: Object.keys(ctx).sort(),
+        context: describe(ctx)
+      });
+      return toolOk("ok");
+    }
+  );
+  server.registerTool(
     "app_answer_question",
     {
       title: "Answer Question From Live Pane",
@@ -24952,26 +25273,26 @@ function createAntiFugatoServer(options = {}) {
   return { server, runtime };
 }
 function isDirectExecution() {
-  if (!process5.argv[1]) return false;
+  if (!process6.argv[1]) return false;
   try {
-    return fs7.realpathSync(process5.argv[1]) === fs7.realpathSync(fileURLToPath2(import.meta.url));
+    return fs8.realpathSync(process6.argv[1]) === fs8.realpathSync(fileURLToPath2(import.meta.url));
   } catch {
-    return path6.resolve(process5.argv[1]) === fileURLToPath2(import.meta.url);
+    return path8.resolve(process6.argv[1]) === fileURLToPath2(import.meta.url);
   }
 }
 if (isDirectExecution()) {
-  const cliOpts = parseCliArgs(process5.argv.slice(2));
+  const cliOpts = parseCliArgs(process6.argv.slice(2));
   const { server, runtime } = createAntiFugatoServer(cliOpts);
   const shutdown = async () => {
     try {
       await runtime.shutdown();
     } catch {
     }
-    process5.exit(0);
+    process6.exit(0);
   };
-  process5.once("SIGINT", shutdown);
-  process5.once("SIGTERM", shutdown);
-  process5.stdin.once("end", shutdown);
+  process6.once("SIGINT", shutdown);
+  process6.once("SIGTERM", shutdown);
+  process6.stdin.once("end", shutdown);
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

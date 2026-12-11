@@ -17,6 +17,57 @@ export function atomicWriteJson(filePath, data) {
   fs.renameSync(tmpPath, filePath);
 }
 
+const LOCK_STALE_MS = 10_000;
+const LOCK_WAIT_MS = 2_000;
+const sleepCell = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  Atomics.wait(sleepCell, 0, 0, ms);
+}
+
+/**
+ * Run `fn` while holding an exclusive lock file. Several server processes (one per
+ * Antigravity client) and the hook share one data directory, so read-modify-write
+ * updates of shared files go through this. Fails open after LOCK_WAIT_MS rather than
+ * stalling a tool call; locks older than LOCK_STALE_MS are treated as abandoned.
+ */
+export function withFileLock(lockPath, fn) {
+  ensureDir(path.dirname(lockPath));
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = fs.openSync(lockPath, "wx", 0o600);
+    } catch (err) {
+      if (err?.code !== "EEXIST") break;
+      let age = 0;
+      try {
+        age = Date.now() - fs.statSync(lockPath).mtimeMs;
+      } catch {
+        continue; // released between open and stat
+      }
+      if (age > LOCK_STALE_MS) {
+        fs.rmSync(lockPath, { force: true });
+        continue;
+      }
+      if (Date.now() >= deadline) break;
+      sleepSync(5 + Math.floor(Math.random() * 20));
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+      fs.rmSync(lockPath, { force: true });
+    }
+  }
+}
+
 export function safeReadJson(filePath, fallback = null) {
   try {
     const raw = fs.readFileSync(filePath, "utf8");
@@ -37,6 +88,7 @@ export function summarizeJobForIndex(job) {
     effort: job.effort ?? null,
     sandbox: job.sandbox ?? null,
     cwd: job.cwd ?? null,
+    owner: job.owner ? { instanceId: job.owner.instanceId, pid: job.owner.pid } : null,
     threadId: job.threadId ?? null,
     turnId: job.turnId ?? null,
     turnCount: job.turnCount ?? 1,
@@ -70,6 +122,8 @@ export class StateStore {
     this.jobsDir = path.join(this.dataDir, "jobs");
     this.indexPath = path.join(this.dataDir, "index.json");
     this.journalPath = path.join(this.dataDir, "journal.json");
+    this.indexLockPath = path.join(this.dataDir, "index.lock");
+    this.journalLockPath = path.join(this.dataDir, "journal.lock");
     ensureDir(this.jobsDir);
   }
 
@@ -119,6 +173,10 @@ export class StateStore {
   }
 
   _updateIndexWith(job) {
+    withFileLock(this.indexLockPath, () => this._updateIndexUnlocked(job));
+  }
+
+  _updateIndexUnlocked(job) {
     const existing = this.listIndex();
     const summary = summarizeJobForIndex(job);
     const filtered = existing.filter(entry => entry && entry.id !== job.id);
@@ -148,6 +206,10 @@ export class StateStore {
   }
 
   appendJournalEntry(entry) {
+    return withFileLock(this.journalLockPath, () => this._appendJournalUnlocked(entry));
+  }
+
+  _appendJournalUnlocked(entry) {
     const data = safeReadJson(this.journalPath, { version: 1, entries: [] });
     const entries = Array.isArray(data?.entries) ? data.entries : [];
     const record = {

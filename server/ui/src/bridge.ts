@@ -62,3 +62,20 @@ export async function openFile(cwd: string | null | undefined, filePath: string)
     return "failed";
   }
 }
+
+/**
+ * Diagnostics: tell the server which host-context fields Antigravity provides
+ * (for example a conversation id the pane could scope to). Style tokens are reduced
+ * to their names; the server keeps only keys, ids and short values.
+ */
+export function reportHostContext(): void {
+  const ctx = app.getHostContext() as Record<string, unknown> | undefined;
+  if (!ctx) return;
+  const { styles, ...rest } = ctx;
+  const styleObj = styles as { variables?: Record<string, unknown>; css?: Record<string, unknown> } | undefined;
+  const context = {
+    ...rest,
+    styles: styleObj ? { variableCount: Object.keys(styleObj.variables || {}).length, css: Object.keys(styleObj.css || {}) } : null
+  };
+  void app.callServerTool({ name: "app_report_host_context", arguments: { context } }).catch(() => undefined);
+}

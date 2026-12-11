@@ -19,6 +19,7 @@ import {
 } from "./report.mjs";
 import { BUILTIN_ROLES, resolveDispatchProfile } from "./roles.mjs";
 import { buildMemberSystemInstructions } from "./roundtable-personas.mjs";
+import { InstanceRegistry } from "./instances.mjs";
 import { StateStore } from "./state-store.mjs";
 
 const BUNDLED_BRIDGE_SCRIPT = fileURLToPath(new URL("./parent-bridge-mcp.mjs", import.meta.url));
@@ -30,6 +31,9 @@ const PARENT_BRIDGE_SERVER = "anti_fugato_parent";
 const MAX_WAIT_SEC = 120;
 const DEFAULT_WAIT_SEC = 45;
 const QUESTION_TIMEOUT_MS = 900_000;
+const ACTIVE_STATUSES = new Set(["running", "queued", "needs_answer"]);
+const ORPHAN_SWEEP_MS = 10_000;
+const FOREIGN_WAIT_POLL_MS = 1_000;
 
 function countDiffLines(diffText) {
   if (typeof diffText !== "string" || !diffText) return { added: 0, removed: 0 };
@@ -70,6 +74,15 @@ export class CodexRuntime extends EventEmitter {
     const existingNames = this.store.listIndex().map(j => j.workerName).filter(Boolean);
     this.nameAllocator = new WorkerNameAllocator(existingNames);
 
+    // Several server processes (one per Antigravity client) can share this data
+    // directory. `this.jobs` holds only the jobs this process drives; everything else
+    // is read from disk, and only jobs whose owning process is gone are interrupted.
+    this.instances = new InstanceRegistry(this.dataDir, options.instanceOptions);
+    this.instances.start();
+    this.owner = this.instances.self;
+    this.instanceId = this.owner.instanceId;
+    this._lastSweepAt = 0;
+
     /** @type {Map<string, any>} */
     this.jobs = new Map();
     /** @type {Map<string, string>} threadId -> active jobId */
@@ -77,21 +90,7 @@ export class CodexRuntime extends EventEmitter {
     /** @type {Map<string, { resolve: Function, reject: Function, question: any, timer: any }>} */
     this.pendingQuestionResolvers = new Map();
 
-    // Hydrate recent non-active jobs from disk so continue/status works across restarts
-    for (const summary of this.store.listIndex().slice(0, 50)) {
-      const full = this.store.loadJob(summary.id);
-      if (full) {
-        // Any job left "running" or "needs_answer" from a previous dead server process is interrupted
-        if (full.status === "running" || full.status === "queued" || full.status === "needs_answer") {
-          full.status = "cancelled";
-          full.pendingQuestion = null;
-          full.error = full.error || "Previous MCP server process restarted while this job was active.";
-          full.completedAt = full.completedAt || nowIso();
-          this.store.saveJob(full);
-        }
-        this.jobs.set(full.id, full);
-      }
-    }
+    this._sweepOrphans(true);
 
     this.client = null;
     this.connectPromise = null;
@@ -417,6 +416,71 @@ export class CodexRuntime extends EventEmitter {
     }
   }
 
+  /**
+   * Interrupt active jobs whose owning server process has exited (crash, window
+   * closed, plugin reload). Jobs owned by another live process are left alone.
+   */
+  _sweepOrphans(force = false) {
+    const now = Date.now();
+    if (!force && now - this._lastSweepAt < ORPHAN_SWEEP_MS) return;
+    this._lastSweepAt = now;
+    for (const summary of this.store.listIndex()) {
+      if (!ACTIVE_STATUSES.has(summary.status)) continue;
+      if (this.instances.isAlive(summary.owner)) continue;
+      const full = this.store.loadJob(summary.id);
+      if (!full || !ACTIVE_STATUSES.has(full.status) || this.instances.isAlive(full.owner)) continue;
+      full.status = "cancelled";
+      full.pendingQuestion = null;
+      full.error = full.error || "The Anti-Fugato server process running this worker exited before it finished.";
+      full.completedAt = full.completedAt || nowIso();
+      full.updatedAt = nowIso();
+      this.store.saveJob(full);
+    }
+  }
+
+  /** True when this process drives the job's Codex thread. */
+  _isLocal(job) {
+    return Boolean(job) && job.owner?.instanceId === this.instanceId && this.jobs.get(job.id) === job;
+  }
+
+  /**
+   * The current copy of a job: the in-memory object for jobs this process owns,
+   * otherwise a fresh read from disk (another process may be updating it).
+   */
+  _getJob(jobId) {
+    const mem = this.jobs.get(jobId);
+    if (mem && ACTIVE_STATUSES.has(mem.status) && mem.owner?.instanceId === this.instanceId) return mem;
+    const disk = this.store.loadJob(jobId);
+    if (!disk) return mem ?? null;
+    if (mem) {
+      if (disk.owner?.instanceId === this.instanceId) return mem;
+      this.jobs.delete(jobId); // another process continued this thread; its copy wins
+    }
+    return disk;
+  }
+
+  /** Refuse live actions on a job another process drives; interrupt it if that process is gone. */
+  _assertDrivable(job, action) {
+    if (this._isLocal(job) || !ACTIVE_STATUSES.has(job.status)) return;
+    if (this.instances.isAlive(job.owner)) {
+      throw new Error(
+        `Worker ${job.workerName} (${job.id}) is running in another Anti-Fugato server process ` +
+          `(another Antigravity window or the agy CLI, pid ${job.owner?.pid ?? "unknown"}). ${action} it from there.`
+      );
+    }
+    this._sweepOrphans(true);
+    throw new Error(
+      `Worker ${job.workerName} (${job.id}) was interrupted: the server process running it has exited. ` +
+        `Use codex_continue to resume its thread.`
+    );
+  }
+
+  _allocateName(requested) {
+    // Another process may have named workers since we started.
+    this.nameAllocator.observe(this.store.listIndex().map(j => j.workerName));
+    return this.nameAllocator.allocate(requested);
+  }
+
   _persistAndNotify(job, eventType = "activity") {
     this.store.saveJob(job);
     this.emit(`job:${job.id}`, { type: eventType, job });
@@ -668,23 +732,19 @@ export class CodexRuntime extends EventEmitter {
   }
 
   resolveJob(jobIdOrName) {
-    if (!jobIdOrName) return null;
-    if (this.jobs.has(jobIdOrName)) return this.jobs.get(jobIdOrName);
+    const key = String(jobIdOrName ?? "").trim();
+    if (!key) return null;
+    const direct = this._getJob(key);
+    if (direct) return direct;
 
-    // Match by workerName (case-insensitive, newest first)
-    const target = String(jobIdOrName).trim().toLowerCase();
-    const matches = [...this.jobs.values()]
-      .filter(j => j.workerName?.toLowerCase() === target || j.threadId === jobIdOrName)
+    // Match by workerName (case-insensitive) or threadId, newest first, across processes
+    const target = key.toLowerCase();
+    const seen = new Set();
+    const matches = [...this.jobs.values(), ...this.store.listIndex()]
+      .filter(j => j && !seen.has(j.id) && seen.add(j.id))
+      .filter(j => j.workerName?.toLowerCase() === target || j.threadId === key)
       .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
-    if (matches.length > 0) return matches[0];
-
-    // Try loading from disk
-    const loaded = this.store.loadJob(jobIdOrName);
-    if (loaded) {
-      this.jobs.set(loaded.id, loaded);
-      return loaded;
-    }
-    return null;
+    return matches.length > 0 ? this._getJob(matches[0].id) : null;
   }
 
   async listModels() {
@@ -753,7 +813,7 @@ export class CodexRuntime extends EventEmitter {
 
     const profile = resolveDispatchProfile({ role: effectiveRole, model, effort: effectiveEffort, sandbox });
     const jobId = `job_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
-    const workerName = this.nameAllocator.allocate(effectiveName);
+    const workerName = this._allocateName(effectiveName);
 
     if (enableAskParent || roundtableBinding) {
       await this.ensureIpcServer();
@@ -763,6 +823,7 @@ export class CodexRuntime extends EventEmitter {
     const job = {
       id: jobId,
       workerName,
+      owner: this.owner,
       kind: roundtableBinding ? "roundtable" : "task",
       roundtable: roundtableBinding,
       status: "queued",
@@ -900,6 +961,9 @@ export class CodexRuntime extends EventEmitter {
     job._cancelRequested = false;
     job.startedAt = nowIso();
     job.updatedAt = job.startedAt;
+    // This process now drives the thread, whoever ran the previous turn.
+    job.owner = this.owner;
+    this.jobs.set(job.id, job);
     this.threadToJob.set(job.threadId, job.id);
 
     this._appendActivity(job, {
@@ -951,7 +1015,7 @@ export class CodexRuntime extends EventEmitter {
   }
 
   async waitJob({ jobId, timeoutSec = DEFAULT_WAIT_SEC, includeDetails = false }) {
-    const job = this.resolveJob(jobId);
+    let job = this.resolveJob(jobId);
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
@@ -964,7 +1028,15 @@ export class CodexRuntime extends EventEmitter {
       j.status === "cancelled" ||
       j.status === "needs_answer";
 
-    if (!isReadyToReturn(job)) {
+    if (!isReadyToReturn(job) && !this._isLocal(job)) {
+      // Another process drives this job: follow its saved state.
+      const deadline = Date.now() + boundedTimeoutMs;
+      while (!isReadyToReturn(job) && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, Math.min(FOREIGN_WAIT_POLL_MS, Math.max(1, deadline - Date.now()))));
+        this._sweepOrphans();
+        job = this._getJob(job.id) || job;
+      }
+    } else if (!isReadyToReturn(job)) {
       await new Promise(resolve => {
         const onEvent = ({ job: updated }) => {
           if (isReadyToReturn(updated)) {
@@ -1003,6 +1075,7 @@ export class CodexRuntime extends EventEmitter {
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
+    this._assertDrivable(job, "Steer");
     if (job.status === "needs_answer") {
       throw new Error(
         `Worker ${job.workerName} is waiting on question ${job.pendingQuestion?.id}. Answer it with codex_answer first.`
@@ -1048,6 +1121,7 @@ export class CodexRuntime extends EventEmitter {
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
+    this._assertDrivable(job, "Answer");
     if (job.status !== "needs_answer" || !job.pendingQuestion) {
       throw new Error(`Worker ${job.workerName} (${job.id}) has no pending question (status: ${job.status}).`);
     }
@@ -1136,12 +1210,13 @@ export class CodexRuntime extends EventEmitter {
 
     // Native Codex read-only review via `review/start`
     const jobId = `rev_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
-    const workerName = this.nameAllocator.allocate(name || "Reviewer");
+    const workerName = this._allocateName(name || "Reviewer");
     const client = await this.ensureClient();
 
     const job = {
       id: jobId,
       workerName,
+      owner: this.owner,
       kind: "review",
       status: "queued",
       role: "review",
@@ -1228,6 +1303,14 @@ export class CodexRuntime extends EventEmitter {
       };
     }
 
+    if (!this._isLocal(job)) {
+      if (this.instances.isAlive(job.owner)) this._assertDrivable(job, "Cancel"); // throws
+      // Its process is gone: the sweep records it as interrupted.
+      this._sweepOrphans(true);
+      const swept = this._getJob(job.id) || job;
+      return { ok: true, alreadyTerminal: true, jobId: swept.id, worker: swept.workerName, status: swept.status };
+    }
+
     job._cancelRequested = true;
     this._rejectPendingQuestion(job.id, new Error("Job cancelled by parent."));
     job.pendingQuestion = null;
@@ -1295,10 +1378,11 @@ export class CodexRuntime extends EventEmitter {
   }
 
   getLiveState() {
+    this._sweepOrphans();
     const index = this.store.listIndex();
     const jobsById = new Map();
     const jobs = index.slice(0, 40).map(summary => {
-      const full = this.jobs.get(summary.id) || this.store.loadJob(summary.id);
+      const full = this._getJob(summary.id);
       if (full) jobsById.set(full.id, full);
       if (!full) return summary;
       return {
@@ -1318,6 +1402,7 @@ export class CodexRuntime extends EventEmitter {
     return {
       updatedAt: nowIso(),
       dataDir: this.dataDir,
+      instance: { instanceId: this.instanceId, pid: this.owner.pid },
       counts: {
         running: jobs.filter(j => j.status === "running" || j.status === "queued").length,
         needsAnswer: jobs.filter(j => j.status === "needs_answer").length,
@@ -1331,6 +1416,7 @@ export class CodexRuntime extends EventEmitter {
   }
 
   async shutdown() {
+    this.instances.stop();
     for (const jobId of [...this.pendingQuestionResolvers.keys()]) {
       this._rejectPendingQuestion(jobId, new Error("Server shutting down."));
     }

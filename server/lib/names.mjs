@@ -48,6 +48,13 @@ export class WorkerNameAllocator {
     this.cursor = Math.floor(Math.random() * SCIENTIST_NAMES.length);
   }
 
+  /** Mark names taken elsewhere (for example by another server process) as used. */
+  observe(names = []) {
+    for (const n of names) {
+      if (n) this.used.add(String(n).toLowerCase());
+    }
+  }
+
   allocate(requestedName = null) {
     const clean = sanitizeWorkerName(requestedName);
     if (clean) {

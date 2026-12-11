@@ -10,6 +10,7 @@ import { z } from "zod";
 import { CodexRuntime } from "./lib/codex-runtime.mjs";
 import { VERSION } from "./lib/version.mjs";
 import { CERTAINTY_LABELS, EVENT_KINDS, formatForumReadText } from "./lib/forum.mjs";
+import { describe, describeToolExtra, recordHostDiagnostic } from "./lib/host-diagnostics.mjs";
 import { formatReportText } from "./lib/report.mjs";
 import { ROLE_IDS, VALID_SANDBOXES } from "./lib/roles.mjs";
 import { INTENSITY_IDS, PERSONA_IDS } from "./lib/roundtable-personas.mjs";
@@ -67,12 +68,49 @@ function toolErr(err) {
   };
 }
 
+/**
+ * Record what the host sends: client info at initialization and, for each tool, the
+ * request metadata shape (first few calls per distinct shape). Arguments are never
+ * recorded. See server/lib/host-diagnostics.mjs.
+ */
+function instrumentHostDiagnostics(server, dataDir) {
+  server.server.oninitialized = () => {
+    const client = server.server.getClientVersion?.() ?? null;
+    const capabilities = server.server.getClientCapabilities?.() ?? null;
+    recordHostDiagnostic(dataDir, "clients", `${client?.name}@${client?.version}|${process.pid}`, {
+      pid: process.pid,
+      clientInfo: describe(client),
+      capabilities: describe(capabilities)
+    });
+  };
+
+  const seen = new Map();
+  const register = server.registerTool.bind(server);
+  server.registerTool = (name, config, callback) =>
+    register(name, config, (...args) => {
+      try {
+        const info = describeToolExtra(args[args.length - 1]);
+        const signature = `${name}|${info.extraKeys.join(",")}|${JSON.stringify(info.meta)}`;
+        const shape = `${name}|${info.extraKeys.join(",")}|${Object.keys(info.meta || {}).sort().join(",")}`;
+        const count = seen.get(shape) || 0;
+        if (count < 3) {
+          seen.set(shape, count + 1);
+          recordHostDiagnostic(dataDir, "toolCalls", signature, { pid: process.pid, tool: name, ...info });
+        }
+      } catch {
+        // never affect the call
+      }
+      return callback(...args);
+    });
+}
+
 export function createAntiFugatoServer(options = {}) {
   const runtime = new CodexRuntime(options);
   const server = new McpServer(
     { name: "anti-fugato", version: VERSION },
     { capabilities: { tools: {}, resources: {} } }
   );
+  instrumentHostDiagnostics(server, runtime.dataDir);
 
   // ---------------------------------------------------------------------------
   // MCP App Resource: Live Codex Side Pane (zero model token cost)
@@ -621,6 +659,27 @@ export function createAntiFugatoServer(options = {}) {
     async () => {
       const state = runtime.getLiveState();
       return toolOk("ok", state);
+    }
+  );
+
+  server.registerTool(
+    "app_report_host_context",
+    {
+      title: "Report Codex Live Host Context",
+      description: "App-only diagnostics: records the MCP App host context shape once per pane load.",
+      inputSchema: {
+        context: z.record(z.string(), z.unknown()).optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async args => {
+      const ctx = args?.context || {};
+      recordHostDiagnostic(runtime.dataDir, "hostContexts", JSON.stringify(Object.keys(ctx).sort()) + JSON.stringify(describe(ctx)), {
+        pid: process.pid,
+        keys: Object.keys(ctx).sort(),
+        context: describe(ctx)
+      });
+      return toolOk("ok");
     }
   );
 

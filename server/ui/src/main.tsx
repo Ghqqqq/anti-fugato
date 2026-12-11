@@ -1,7 +1,7 @@
 // Codex Live: the Anti-Fugato side pane for Antigravity.
 import { render } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { app, applyHostContext, callAction, openFile, pollState } from "./bridge";
+import { app, applyHostContext, callAction, openFile, pollState, reportHostContext } from "./bridge";
 import { splitChairPost } from "./format";
 import { Journal } from "./journal";
 import { Overview, summaryLine } from "./list";
@@ -111,6 +111,7 @@ function Root() {
       try {
         await app.connect();
         applyHostContext(app.getHostContext());
+        reportHostContext();
         await poll();
       } catch {
         // The host never answered ui/initialize; polling cannot work without it.

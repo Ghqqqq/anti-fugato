@@ -189,6 +189,12 @@ Antigravity agent (Gemini)
                                  └─ StateStore  ${PLUGIN_DATA}/jobs, index.json, journal.json
 ```
 
+Each Antigravity client (the app, an IDE window, the `agy` CLI) runs its own
+server against the same data directory. Every job records the process that
+drives it: other clients see its progress but leave answering, steering and
+cancelling to its owner, and a job is only marked interrupted once its owning
+process has exited.
+
 ## Configuration
 
 | Variable | Effect |
@@ -212,6 +218,11 @@ agy plugin validate --strict .
 pane in a mock MCP Apps host with fixture data. Open it with
 `?state=overview|workers|ask|running|done|failed|roundtable|journal|empty` and
 `&theme=dark|light` to check every view without Antigravity or Codex.
+
+`${PLUGIN_DATA}/diagnostics/host-metadata.json` records what the host sends
+(MCP client info, tool-call metadata, hook payload fields and the pane's host
+context; keys, ids and short values only, never prompts or arguments). Check it
+when a feature depends on host behaviour.
 
 Codex Live lives in `server/ui/` (Preact, bundled with esbuild into one HTML
 file). `server/dist/` is committed so GitHub installs work; rebuild it with
