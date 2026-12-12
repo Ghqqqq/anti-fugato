@@ -34,6 +34,7 @@ const PATHS: Record<string, JSX.Element> = {
     </>
   ),
   chevron: <path d="m6 4 4 4-4 4" />,
+  minus: <path d="M4 8h8" />,
   file: (
     <>
       <path d="M4 2.5h5l3 3v8H4z" />
@@ -55,8 +56,10 @@ const PATHS: Record<string, JSX.Element> = {
   ),
   room: (
     <>
-      <circle cx="8" cy="8" r="5.5" />
-      <circle cx="8" cy="8" r="1.6" class="fill" />
+      <circle cx="8" cy="8.6" r="2.7" />
+      <circle cx="8" cy="2.9" r="1.25" class="fill" />
+      <circle cx="3.1" cy="11.6" r="1.25" class="fill" />
+      <circle cx="12.9" cy="11.6" r="1.25" class="fill" />
     </>
   ),
   reply: (
@@ -101,15 +104,35 @@ export function Icon({ name, size = 16, class: cls }: { name: keyof typeof PATHS
   );
 }
 
-export function StatusMark({ status, tone: forced }: { status?: string; tone?: JobTone }) {
-  const tone = forced || jobTone(status);
+function initial(name?: string | null): string {
+  const ch = Array.from((name || "").trim())[0];
+  return ch ? ch.toLocaleUpperCase() : "?";
+}
+
+/**
+ * A worker's seal: its initial in a circle. The ring carries live state (a moving arc
+ * while it works, a steady ring while it waits for you); a finished worker drops the
+ * ring and wears a small badge instead.
+ */
+export function Seal({ name, status, tone: forced, size = "md" }: { name?: string | null; status?: string; tone?: JobTone | "idle"; size?: "sm" | "md" | "lg" }) {
+  const tone = forced || (status === "queued" ? "queued" : jobTone(status));
   return (
-    <span class="mark" data-tone={tone} aria-hidden="true">
-      {tone === "running" ? <span class="spinner" /> : null}
-      {tone === "waiting" ? <span class="pulse-dot" /> : null}
-      {tone === "done" ? <Icon name="check" size={12} /> : null}
-      {tone === "failed" ? <Icon name="x" size={12} /> : null}
-      {tone === "stopped" ? <Icon name="slash" size={12} /> : null}
+    <span class="seal" data-tone={tone} data-size={size} aria-hidden="true">
+      <span class="seal-letter">{initial(name)}</span>
+      {tone === "done" || tone === "failed" || tone === "stopped" ? (
+        <span class="seal-badge">
+          <Icon name={tone === "done" ? "check" : tone === "failed" ? "x" : "minus"} size={8} />
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** A roundtable's tile: square, so rooms never read as workers. */
+export function RoomSeal({ open, size = "md" }: { open: boolean; size?: "sm" | "md" | "lg" }) {
+  return (
+    <span class="seal is-room" data-tone={open ? "room" : "room-closed"} data-size={size} aria-hidden="true">
+      <Icon name="room" size={size === "lg" ? 16 : 14} />
     </span>
   );
 }
@@ -180,9 +203,10 @@ export function Meta({ children }: { children: ComponentChildren }) {
   );
 }
 
-export function Empty({ title, children }: { title: string; children?: ComponentChildren }) {
+export function Empty({ title, art, children }: { title: string; art?: ComponentChildren; children?: ComponentChildren }) {
   return (
     <div class="empty">
+      {art}
       <p class="empty-title">{title}</p>
       {children ? <div class="empty-body">{children}</div> : null}
     </div>

@@ -2,9 +2,9 @@
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Composer } from "./composer";
-import { compactNumber, jobTone, plural, postHeadline, relativeAge } from "./format";
+import { compactNumber, plural, postHeadline, relativeAge, statusLabel } from "./format";
 import type { LiveRoom, RoundtableMember, RoundtablePost } from "./types";
-import { Icon, Markdown, Meta, StatusMark, Tabs } from "./ui";
+import { Icon, Markdown, Meta, RoomSeal, Seal, Tabs } from "./ui";
 
 export interface RoomActions {
   post(room: LiveRoom, kind: string, body: string, replyTo: number | null): Promise<boolean>;
@@ -64,6 +64,18 @@ function thread(posts: RoundtablePost[], filter: string): Threaded[] {
   return out;
 }
 
+/** Arrow keys move the selection inside a radio group (roving tabindex). */
+function radioKeys<T extends string>(e: KeyboardEvent, values: readonly T[], current: T, select: (v: T) => void) {
+  const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+  if (!step || !values.length) return;
+  e.preventDefault();
+  const idx = Math.max(0, values.indexOf(current));
+  const next = values[(idx + step + values.length) % values.length];
+  select(next);
+  const group = e.currentTarget as HTMLElement;
+  requestAnimationFrame(() => group.querySelector<HTMLElement>('[aria-checked="true"]')?.focus());
+}
+
 function backendLabel(m?: RoundtableMember): string {
   if (!m) return "";
   return m.backend === "antigravity" ? "Gemini" : "Codex";
@@ -87,15 +99,18 @@ function Post({ room, item, now, member, onReply, onOpenRef }: { room: LiveRoom;
   return (
     <article class="post" data-kind={p.kind} data-depth={item.depth} style={{ "--depth": item.depth }}>
       <header class="post-head">
-        <span class={`post-author ${chair ? "is-chair" : ""}`}>{chair ? "Chair" : p.author.name}</span>
-        {!chair && member ? <span class="post-backend">{backendLabel(member)}</span> : null}
         <span class="kind" data-kind={p.kind}>
           {KIND_LABEL[p.kind] || p.kind}
         </span>
+        <span class={`post-author ${chair ? "is-chair" : ""}`}>{chair ? "Chair" : p.author.name}</span>
+        {!chair && member ? <span class="post-backend">{backendLabel(member)}</span> : null}
         {p.initial ? <span class="post-flag" title="Written before this seat could read the others">first record</span> : null}
         <span class="post-aside">
-          #{p.seq}
-          {p.replyTo ? <span class="post-reply-to"> ↳ #{p.replyTo}</span> : null} · {relativeAge(p.at, now)}
+          <span class="post-seq">
+            #{p.seq}
+            {p.replyTo ? <span class="post-reply-to"> ↳ #{p.replyTo}</span> : null}
+          </span>
+          <span>{relativeAge(p.at, now)}</span>
         </span>
         {room.status === "open" ? (
           <button type="button" class="icon-btn xs post-reply" onClick={onReply} title={`Reply to #${p.seq}`} aria-label={`Reply to #${p.seq}`}>
@@ -120,10 +135,11 @@ function Post({ room, item, now, member, onReply, onOpenRef }: { room: LiveRoom;
             {p.label}
           </span>
         ) : null}
-        {p.mentions?.length ? <span class="mentions">→ {p.mentions.map(m => `@${m}`).join(" ")}</span> : null}
+        {p.mentions?.length ? <span class="mentions">To {p.mentions.map(m => `@${m}`).join(" ")}</span> : null}
         {(p.refs || []).map(ref => (
           <button key={ref} type="button" class="ref" onClick={() => onOpenRef(ref)} title={`Open ${ref}`}>
-            {ref}
+            <Icon name="file" size={11} />
+            <span class="ref-text">{ref}</span>
           </button>
         ))}
       </footer>
@@ -134,17 +150,16 @@ function Post({ room, item, now, member, onReply, onOpenRef }: { room: LiveRoom;
 function SeatRow({ m, now, onOpen }: { m: RoundtableMember; now: number; onOpen?: () => void }) {
   const sealed = !m.initialPostedAt;
   // Seats without a Codex job (Gemini seats, or not dispatched yet) report "idle".
-  const tone = m.status && m.status !== "idle" ? jobTone(m.status) : sealed ? undefined : "done";
+  const working = Boolean(m.status && m.status !== "idle");
+  const spoken = working ? statusLabel(m.status) : sealed ? "sealed" : "posted";
   const body = (
     <>
-      {tone ? <StatusMark tone={tone} /> : <span class="mark" data-tone="idle" aria-hidden="true" />}
+      {working ? <Seal name={m.title || m.name} status={m.status} /> : <Seal name={m.title || m.name} tone={sealed ? "idle" : "done"} />}
       <span class="row-main">
         <span class="row-title">
           <span class="row-name">{m.title || m.name}</span>
-          <span class="row-tag">
-            {backendLabel(m)}
-            {m.role ? ` · ${m.role}` : ""}
-          </span>
+          <span class="sr-only">, {spoken}</span>
+          <span class="row-tag">{[backendLabel(m), m.role].filter(Boolean).join(", ")}</span>
           <span class="row-aside">{m.tokens ? `${compactNumber(m.tokens)} tokens` : ""}</span>
         </span>
         <span class="row-sub">{sealed ? "Sealed until its first record" : `First record ${relativeAge(m.initialPostedAt, now)}`}</span>
@@ -207,14 +222,17 @@ export function RoomDetail({ room, now, busy, actions, onBack }: { room: LiveRoo
               <Icon name="back" />
             </button>
           ) : null}
-          <h1 class="detail-title">{room.title || room.roomId}</h1>
-          <span class="status-pill" data-tone={open ? "room" : "room-closed"}>
-            {open ? "Open" : "Closed"}
-          </span>
+          <RoomSeal open={open} size="lg" />
+          <div class="detail-title-main">
+            <h1 class="detail-title">{room.title || room.roomId}</h1>
+            <span class="status-pill" data-tone={open ? "room" : "room-closed"}>
+              {open ? "Open" : "Closed"}
+            </span>
+          </div>
         </div>
         <Meta>
           {"Roundtable"}
-          {room.intensity}
+          {room.intensity ? `${room.intensity} intensity` : null}
           {plural(room.members.length, "seat")}
           {plural(room.postCount, "post")}
           {room.totalTokens ? `${compactNumber(room.totalTokens)} tokens` : null}
@@ -231,20 +249,22 @@ export function RoomDetail({ room, now, busy, actions, onBack }: { room: LiveRoo
         />
       </header>
 
-      <div class="detail-scroll" ref={scrollRef}>
+      <div class="detail-scroll" ref={scrollRef} role="tabpanel" id={`panel-${tab}`} aria-label={tab === "discussion" ? "Discussion" : tab === "seats" ? "Seats" : "About"}>
         {tab === "discussion" ? (
           <div class="discussion">
             {decision && activeFilter === "all" ? (
               <section class="decision" aria-label="Latest decision">
-                <div class="decision-label">Latest decision · #{decision.seq}</div>
+                <div class="decision-label">
+                  Latest decision <span class="decision-seq">#{decision.seq}</span>
+                </div>
                 <div class="decision-title">{postHeadline(decision)}</div>
                 {decision.body.trim() !== postHeadline(decision) ? <Markdown text={decision.body} class="decision-body" /> : null}
               </section>
             ) : null}
             {filters.length > 2 ? (
-              <div class="chips" role="radiogroup" aria-label="Filter posts">
+              <div class="chips" role="radiogroup" aria-label="Filter posts" onKeyDown={e => radioKeys(e, filters, activeFilter, setFilter)}>
                 {filters.map(f => (
-                  <button key={f} type="button" role="radio" class="chip" aria-checked={f === activeFilter} data-kind={f} onClick={() => setFilter(f)}>
+                  <button key={f} type="button" role="radio" class="chip" aria-checked={f === activeFilter} tabIndex={f === activeFilter ? 0 : -1} data-kind={f} onClick={() => setFilter(f)}>
                     {f === "all" ? "All" : `${KIND_LABEL[f] || f}s`}
                     <span class="chip-count">{f === "all" ? room.posts.length : counts.get(f)}</span>
                   </button>
@@ -338,9 +358,9 @@ export function RoomDetail({ room, now, busy, actions, onBack }: { room: LiveRoo
           }}
           leading={
             <>
-              <div class="seg" role="radiogroup" aria-label="Post kind">
+              <div class="seg" role="radiogroup" aria-label="Post kind" onKeyDown={e => radioKeys(e, POST_KINDS, kind, setKind)}>
                 {POST_KINDS.map(k => (
-                  <button key={k} type="button" role="radio" class="seg-btn" aria-checked={k === kind} data-kind={k} onClick={() => setKind(k)}>
+                  <button key={k} type="button" role="radio" class="seg-btn" aria-checked={k === kind} tabIndex={k === kind ? 0 : -1} data-kind={k} onClick={() => setKind(k)}>
                     {KIND_LABEL[k]}
                   </button>
                 ))}

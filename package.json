@@ -1,6 +1,6 @@
 {
   "name": "anti-fugato",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "type": "module",
   "description": "Anti-Fugato: run OpenAI Codex workers and cross-model roundtables inside Google Antigravity, with evidence-first reports and the Codex Live side pane.",

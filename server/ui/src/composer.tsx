@@ -14,14 +14,22 @@ export interface ComposerProps {
   onSend: (text: string) => Promise<boolean>;
   onStop?: () => void;
   stopLabel?: string;
+  /** The stop button asked for confirmation; style it as destructive. */
+  stopArmed?: boolean;
   leading?: ComponentChildren;
   focusSignal?: number;
 }
 
 const drafts = new Map<string, string>();
 
+function fit(el: HTMLTextAreaElement | null) {
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${Math.min(180, el.scrollHeight)}px`;
+}
+
 export function Composer(props: ComposerProps) {
-  const { draftKey, placeholder, hint, sendLabel, busy, disabled, onSend, onStop, stopLabel, leading, focusSignal } = props;
+  const { draftKey, placeholder, hint, sendLabel, busy, disabled, onSend, onStop, stopLabel, stopArmed, leading, focusSignal } = props;
   const [text, setText] = useState(() => drafts.get(draftKey) || "");
   const ref = useRef<HTMLTextAreaElement>(null);
   const keyRef = useRef(draftKey);
@@ -38,11 +46,22 @@ export function Composer(props: ComposerProps) {
   }, [focusSignal]);
 
   useLayoutEffect(() => {
+    fit(ref.current);
+  }, [text, stopLabel, sendLabel]);
+
+  // The input's width changes with the pane and with the action labels; refit then.
+  useEffect(() => {
     const el = ref.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(180, el.scrollHeight)}px`;
-  }, [text]);
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let width = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      fit(el);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const update = (value: string) => {
     setText(value);
@@ -90,7 +109,7 @@ export function Composer(props: ComposerProps) {
         />
         <div class="composer-actions">
           {onStop ? (
-            <button type="button" class="btn btn-quiet btn-sm" onClick={onStop} disabled={busy} title="Interrupt the current turn">
+            <button type="button" class="btn btn-quiet btn-sm btn-stop" data-armed={stopArmed || undefined} onClick={onStop} disabled={busy} title="Interrupt the current turn">
               <Icon name="stop" size={14} />
               {stopLabel || "Stop"}
             </button>

@@ -124,9 +124,15 @@ What you can do from the pane:
 | Roundtable | Filter posts by kind, reply to a post, post as Chair (the first line becomes the headline), close the room |
 | Journal | Goals, acceptance criteria and verdicts that survive context compaction |
 
-The pane follows Antigravity's light or dark theme and picks up host design
-tokens when the host provides them. Narrow panes use a list → detail flow
-(<kbd>Esc</kbd> goes back); from 720 px wide it switches to a split view.
+Each worker appears as a seal with its initial. The ring shows its state: a
+moving arc while it works, an amber ring when it waits for you, and a small badge
+(done, failed or stopped) once it finishes. Roundtables use a square tile.
+
+The pane takes its background, text colours and font from Antigravity's theme
+(the MCP Apps design tokens), and mixes every hover, selection and border shade
+from those, so it matches light, dark and custom themes. Narrow panes use a
+list → detail flow (<kbd>Esc</kbd> goes back); from 720 px wide it switches to a
+split view.
 
 ## Workflows
 
@@ -228,7 +234,8 @@ pane in a mock MCP Apps host with fixture data. Open it with
 `${PLUGIN_DATA}/diagnostics/host-metadata.json` records what the host sends
 (MCP client info, tool-call metadata, hook payload fields and the pane's host
 context). It keeps values only for known metadata fields (conversation ids,
-event names, model, paths, locale); other text is reduced to its length, prompt
+event names, model, paths, locale, and the theme's design-token values); other
+text is reduced to its length, prompt
 and argument fields are omitted, and credential-like fields are redacted. Check
 it when a feature depends on host behaviour.
 

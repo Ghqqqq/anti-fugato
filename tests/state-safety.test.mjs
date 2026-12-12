@@ -265,8 +265,67 @@ test("hook signatures distinguish same-length ids and summarize malformed ids wi
     /not an id|PrivateWord/);
 });
 
-test("MCP diagnostics and signatures keep vendor ids and scoped names, not arbitrary strings", async context => {
+test("host style values require a valid variable name and a bounded, URL-free CSS token", () => {
+  const invalid = {
+    background: "#fff", "--Uppercase": "#fff", [`--${"a".repeat(65)}`]: "#fff",
+    "--empty": "", "--markup": "<style>", "--declaration": "red;", "--url": "url(icon)",
+    "--mixed-case": "URL(logo)", "--long": "a".repeat(201)
+  };
+  const boundary = `--${"a".repeat(64)}`;
+  const { styles } = describe({ styles: { variables: {
+    ...invalid, [boundary]: "b".repeat(200), "--font-text": "Roboto", "--font-content": "serif",
+    "--access-token": "SecretWord", text: "PrivateWord", "field/content": "PrivateWord"
+  } } }, "hostContext");
+  for (const [name, value] of Object.entries(invalid)) {
+    assert.equal(styles.variables[name], `<text ${value.length} chars>`, name);
+  }
+  assert.equal(styles.variables[boundary], "b".repeat(200));
+  assert.equal(styles.variables["--font-text"], "Roboto");
+  assert.equal(styles.variables["--font-content"], "serif");
+  assert.equal(styles.variables["--access-token"], "<redacted 10 chars>");
+  assert.equal(styles.variables.text, "<omitted>");
+  assert.equal(styles.variables["field/content"], "<omitted>");
+});
+
+test("only hostContext.styles.variables retains CSS strings and expands the field cap to 120", () => {
+  const variables = Object.fromEntries(Array.from({ length: 121 }, (_, index) => [`--color-${index}`, "#fff"]));
+  const host = describe({ styles: { variables, css: variables }, nested: { variables } }, "hostContext");
+  assert.deepEqual(host.styles.variables, Object.fromEntries(Object.entries(variables).slice(0, 120)));
+  const hook = describe({ styles: { variables } });
+  for (const fields of [host.styles.css, host.nested.variables, hook.styles.variables]) {
+    assert.equal(Object.keys(fields).length, 40);
+    assert.equal(fields["--color-0"], "<text 4 chars>");
+  }
+});
+
+function hostStyleVariables() {
+  const variables = {
+    "--font-sans": '"Google Sans", Roboto, sans-serif', "--font-mono": "'Roboto Mono', monospace",
+    "--font-weight-normal": "400", "--font-weight-medium": "500", "--font-weight-semibold": "600",
+    "--font-weight-bold": "700", "--border-width-regular": "1px"
+  };
+  const colors = ["#1e1e1e", "rgb(30 30 30 / 0.5)", "light-dark(#fff, #000)"];
+  const common = ["primary", "secondary", "inverse", "info", "danger", "success", "warning"];
+  for (const group of ["background", "text", "border", "ring"]) {
+    const variants = group === "ring" ? common : [...common, "tertiary", "ghost", "disabled"];
+    for (const [index, variant] of variants.entries()) variables[`--color-${group}-${variant}`] = colors[index % colors.length];
+  }
+  const sizes = ["xs", "sm", "md", "lg"];
+  for (const group of ["text", "heading"]) {
+    for (const size of group === "text" ? sizes : [...sizes, "xl", "2xl", "3xl"]) {
+      variables[`--font-${group}-${size}-size`] = "14px";
+      variables[`--font-${group}-${size}-line-height`] = "1.5";
+    }
+  }
+  for (const size of [...sizes, "xl", "full"]) variables[`--border-radius-${size}`] = "4px";
+  for (const size of ["hairline", "sm", "md", "lg"]) variables[`--shadow-${size}`] = "0 1px 2px rgb(0 0 0 / 10%)";
+  return variables;
+}
+
+test("MCP diagnostics and signatures keep vendor ids, scoped names and host style tokens, not arbitrary strings", async context => {
   const dataDir = tempDir(context);
+  const variables = hostStyleVariables();
+  assert.equal(Object.keys(variables).length, 76);
   const { server, runtime } = createAntiFugatoServer({ dataDir });
   const client = new Client({ name: "metadata-test", version: "1.2.3" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -281,6 +340,7 @@ test("MCP diagnostics and signatures keep vendor ids and scoped names, not arbit
       },
       arguments: { context: {
         theme: "dark", availableDisplayModes: ["inline"], platform: "desktop", name: "HostName",
+        styles: { variables },
         toolInfo: { tool: { name: "codex_start", arguments: { text: "PromptWord" } }, id: 3 },
         nested: { name: "AnotherName", theme: "OtherTheme", enabled: false }
       } }
@@ -300,6 +360,7 @@ test("MCP diagnostics and signatures keep vendor ids and scoped names, not arbit
     assert.equal(host.theme, "dark");
     assert.deepEqual(host.availableDisplayModes, ["inline"]);
     assert.equal(host.platform, "desktop");
+    assert.deepEqual(host.styles.variables, variables);
     assert.deepEqual(host.toolInfo, { tool: { name: "codex_start", arguments: "<omitted>" }, id: 3 });
     assert.deepEqual(host.nested, { name: "<text 11 chars>", theme: "<text 10 chars>", enabled: false });
     assert.equal(describeToolExtra({ sessionId: "session-9" }).sessionId, "session-9");

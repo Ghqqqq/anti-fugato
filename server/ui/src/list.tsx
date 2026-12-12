@@ -1,9 +1,10 @@
 // Overview: every worker and roundtable, ordered by what needs attention.
+import { Fragment } from "preact";
 import { useState } from "preact/hooks";
 import { compactNumber, elapsed, jobHeadline, jobSortKey, plural, relativeAge, roomHeadline, seatName, statusLabel } from "./format";
 import type { LiveScope, ScopeMode } from "./scope";
 import type { LiveJob, LiveRoom, LiveState, Selection } from "./types";
-import { Empty, Icon, StatusMark } from "./ui";
+import { Empty, RoomSeal, Seal } from "./ui";
 
 const RECENT_LIMIT = 8;
 
@@ -14,21 +15,26 @@ function ScopeSwitch({ scope, onScope }: ScopeProps) {
   const { mode, counts, elsewhereWaiting } = scope;
   return (
     <>
-      <div class="scope-switch" role="group" aria-label="Show workers from">
-        <button type="button" aria-pressed={mode === "conversation"} onClick={() => onScope("conversation")}>
-          <span class="scope-label">This conversation</span>
-          <span class="group-count">{counts.here}</span>
-        </button>
-        <button type="button" aria-pressed={mode === "all"} onClick={() => onScope("all")}>
-          <span class="scope-label">All</span>
-          <span class="group-count">{counts.all}</span>
-        </button>
+      <div class="scope-bar">
+        <div class="scope-switch" role="group" aria-label="Show workers from">
+          <button type="button" aria-pressed={mode === "conversation"} onClick={() => onScope("conversation")}>
+            <span class="scope-label">This conversation</span>
+            <span class="scope-count">{counts.here}</span>
+          </button>
+          <button type="button" aria-pressed={mode === "all"} onClick={() => onScope("all")}>
+            <span class="scope-label">All</span>
+            <span class="scope-count">{counts.all}</span>
+          </button>
+        </div>
       </div>
       {mode === "conversation" && elsewhereWaiting > 0 ? (
-        <div class="scope-hint">
-          <span>{plural(elsewhereWaiting, "worker")} in other conversations {elsewhereWaiting === 1 ? "needs" : "need"} an answer</span>
-          <button type="button" class="link-btn" onClick={() => onScope("all")}>Show</button>
-        </div>
+        <button type="button" class="scope-hint" onClick={() => onScope("all")}>
+          <span class="hint-dot" aria-hidden="true" />
+          <span class="scope-hint-text">
+            {plural(elsewhereWaiting, "worker")} in other conversations {elsewhereWaiting === 1 ? "needs" : "need"} an answer
+          </span>
+          <span class="scope-hint-link">Show</span>
+        </button>
       ) : null}
     </>
   );
@@ -43,18 +49,18 @@ function JobRow({ job, selected, other, now, onPick }: { job: LiveJob; selected:
   const tag = seat || job.role || job.kind || "";
   return (
     <button type="button" class="row" aria-current={selected ? "true" : undefined} data-scope={other ? "other" : undefined} data-tone={waiting ? "waiting" : undefined} onClick={onPick}>
-      <StatusMark status={job.status} />
+      <Seal name={job.workerName} status={job.status} />
       <span class="row-main">
         <span class="row-title">
           <span class="row-name">{job.workerName}</span>
           <span class="sr-only">, {statusLabel(job.status)}</span>
-          {tag ? <span class="row-tag">{seat ? `seat · ${seat}` : tag}</span> : null}
+          {tag ? <span class="row-tag">{seat ? `${seat} seat` : tag}</span> : null}
           {other ? <span class="row-tag scope-tag">other chat</span> : null}
           <span class="row-aside">{aside}</span>
         </span>
         {headline.text ? (
           <span class={`row-sub ${headline.mono ? "is-mono" : ""}`}>
-            {waiting ? <span class="row-lead">Asks</span> : null}
+            {waiting ? <span class="row-lead">Asks:</span> : null}
             {headline.text}
           </span>
         ) : null}
@@ -67,9 +73,7 @@ function RoomRow({ room, selected, other, onPick }: { room: LiveRoom; selected: 
   const head = roomHeadline(room);
   return (
     <button type="button" class="row" aria-current={selected ? "true" : undefined} data-scope={other ? "other" : undefined} onClick={onPick}>
-      <span class="mark" data-tone={room.status === "open" ? "room" : "room-closed"} aria-hidden="true">
-        <Icon name="room" size={14} />
-      </span>
+      <RoomSeal open={room.status === "open"} />
       <span class="row-main">
         <span class="row-title">
           <span class="row-name">{room.title || room.roomId}</span>
@@ -78,7 +82,7 @@ function RoomRow({ room, selected, other, onPick }: { room: LiveRoom; selected: 
         </span>
         {head.text ? (
           <span class="row-sub">
-            {head.label ? <span class={`row-lead ${head.label === "Decision" ? "is-decision" : ""}`}>{head.label}</span> : null}
+            {head.label ? <span class={`row-lead ${head.label === "Decision" ? "is-decision" : ""}`}>{head.label}:</span> : null}
             {head.text}
           </span>
         ) : null}
@@ -135,7 +139,16 @@ export function Overview({ scope, onScope, selection, now, onSelect }: OverviewP
 
   if (scope.counts.all === 0) {
     return (
-      <Empty title="No Codex workers yet">
+      <Empty
+        title="No Codex workers yet"
+        art={
+          <div class="empty-seals" aria-hidden="true">
+            <span class="seal" data-tone="queued" />
+            <span class="seal" data-tone="queued" />
+            <span class="seal is-room" data-tone="queued" />
+          </div>
+        }
+      >
         <p>Ask the agent to start a Codex worker, run a review, or open a roundtable. Everything they do shows up here as it happens.</p>
         <ul class="hints">
           <li>“Have Codex review my uncommitted changes”</li>
@@ -184,18 +197,39 @@ export function Overview({ scope, onScope, selection, now, onSelect }: OverviewP
   );
 }
 
-export function summaryLine(live: LiveState | null): string {
-  if (!live) return "";
+function summaryParts(live: LiveState | null, elsewhere = 0): Array<{ text: string; tone?: "waiting" | "running" }> {
+  if (!live) return [];
   const running = live.jobs.filter(j => j.status === "running" || j.status === "queued").length;
   const waiting = live.jobs.filter(j => j.status === "needs_answer").length;
   const rooms = (live.rooms || []).filter(r => r.status === "open").length;
-  const parts: string[] = [];
-  if (waiting) parts.push(`${waiting} waiting`);
-  if (running) parts.push(`${running} running`);
-  if (rooms) parts.push(plural(rooms, "roundtable"));
+  const parts: Array<{ text: string; tone?: "waiting" | "running" }> = [];
+  if (waiting) parts.push({ text: `${waiting} waiting`, tone: "waiting" });
+  if (elsewhere) parts.push({ text: `${elsewhere} waiting elsewhere`, tone: "waiting" });
+  if (running) parts.push({ text: `${running} running`, tone: "running" });
+  if (rooms) parts.push({ text: plural(rooms, "roundtable") });
   if (!parts.length) {
     const tokens = live.jobs.reduce((sum, j) => sum + (j.usage?.totalTokens || 0), 0);
-    return live.jobs.length ? `${plural(live.jobs.length, "worker")}${tokens ? ` · ${compactNumber(tokens)} tokens` : ""}` : "Idle";
+    parts.push({ text: live.jobs.length ? `${plural(live.jobs.length, "worker")}${tokens ? `, ${compactNumber(tokens)} tokens` : ""}` : "Idle" });
   }
-  return parts.join(" · ");
+  return parts;
+}
+
+/**
+ * Topbar summary: what is running and what waits for you, in words. `elsewhere`
+ * counts workers in other conversations that wait for an answer (scoped view only).
+ */
+export function Summary({ live, elsewhere = 0 }: { live: LiveState | null; elsewhere?: number }) {
+  const parts = summaryParts(live, elsewhere);
+  return (
+    <>
+      {parts.map((p, i) => (
+        <Fragment key={p.text}>
+          <span class="sum-part" data-tone={p.tone}>
+            {p.text}
+          </span>
+          {i < parts.length - 1 ? ", " : ""}
+        </Fragment>
+      ))}
+    </>
+  );
 }

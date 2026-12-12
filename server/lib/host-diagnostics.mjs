@@ -17,9 +17,15 @@ const SIGNATURE_FIELDS = ["hookEventName", "conversationId", "rootConversationId
 const HOOK_IDS = new Set([...SIGNATURE_FIELDS, "parentConversationId"]);
 const HOOK_FIELDS = new Set(["modelName", "cwd", "workspacePaths", "transcriptPath", "artifactDirectoryPath"]);
 const HOST_FIELDS = new Set(["theme", "displayMode", "availableDisplayModes", "locale", "timeZone", "platform"]);
+const HOST_VARIABLE_NAME = /^--[a-z0-9-]{1,64}$/;
+const HOST_VARIABLE_VALUE = /^[a-zA-Z0-9\s#(),.%"'/+-]{1,200}$/;
 
 export function diagnosticsPath(dataDir) {
   return path.join(path.resolve(dataDir), "diagnostics", "host-metadata.json");
+}
+
+function inHostVariables(source, keys) {
+  return source === "hostContext" && keys[0] === "styles" && keys[1] === "variables";
 }
 
 function allowString(source, keys, value) {
@@ -30,6 +36,9 @@ function allowString(source, keys, value) {
     if (source === "_meta") return key.startsWith("antigravity.google/") || key.startsWith("com.google.antigravity/");
     if (source === "clientInfo") return key === "name" || key === "version";
     if (source === "hostContext") return HOST_FIELDS.has(key);
+  }
+  if (keys.length === 3 && inHostVariables(source, keys)) {
+    return HOST_VARIABLE_NAME.test(keys[2]) && HOST_VARIABLE_VALUE.test(value) && !/url\s*\(/i.test(value);
   }
   return source === "hostContext" && keys.length === 3 && keys[0] === "toolInfo" && keys[1] === "tool" && keys[2] === "name";
 }
@@ -50,7 +59,8 @@ export function describe(value, source = "hook", keys = [], depth = 0) {
   }
   if (typeof value === "object") {
     if (depth >= MAX_DEPTH) return `<object keys: ${Object.keys(value).slice(0, 20).join(", ")}>`;
-    return Object.fromEntries(Object.entries(value).slice(0, 40)
+    const limit = keys.length === 2 && inHostVariables(source, keys) ? 120 : 40;
+    return Object.fromEntries(Object.entries(value).slice(0, limit)
       .filter(([, item]) => typeof item !== "function")
       .map(([field, item]) => [field, describe(item, source, [...keys, field], depth + 1)]));
   }

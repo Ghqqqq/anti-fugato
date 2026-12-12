@@ -18,7 +18,7 @@ import {
 } from "./format";
 import { projectTimeline, type TimelineNode } from "./timeline";
 import type { ActivityEntry, LiveJob, LiveRoom, PendingQuestion } from "./types";
-import { Icon, Markdown, Meta, StatusMark, Tabs } from "./ui";
+import { Icon, Markdown, Meta, Seal, Tabs } from "./ui";
 
 export interface WorkerActions {
   answer(job: LiveJob, questionId: string, answer: string): Promise<boolean>;
@@ -200,7 +200,7 @@ function Node({ node, job, actions }: { node: TimelineNode; job: LiveJob; action
       return (
         <div class="tl-turn">
           <div class="tl-divider">
-            <span>Follow-up · turn {node.turnNumber}</span>
+            <span>Follow-up, turn {node.turnNumber}</span>
           </div>
           {node.prompt ? <div class="bubble">{node.prompt}</div> : null}
         </div>
@@ -330,13 +330,13 @@ function EvidenceTab({ job, actions }: { job: LiveJob; actions: WorkerActions })
             {u.inputTokens ? (
               <>
                 <dt>Input</dt>
-                <dd>{compactNumber(u.inputTokens)}{u.cachedInputTokens ? <span class="muted"> · {compactNumber(u.cachedInputTokens)} cached</span> : null}</dd>
+                <dd>{compactNumber(u.inputTokens)}{u.cachedInputTokens ? <span class="muted">, {compactNumber(u.cachedInputTokens)} cached</span> : null}</dd>
               </>
             ) : null}
             {u.outputTokens ? (
               <>
                 <dt>Output</dt>
-                <dd>{compactNumber(u.outputTokens)}{u.reasoningOutputTokens ? <span class="muted"> · {compactNumber(u.reasoningOutputTokens)} reasoning</span> : null}</dd>
+                <dd>{compactNumber(u.outputTokens)}{u.reasoningOutputTokens ? <span class="muted">, {compactNumber(u.reasoningOutputTokens)} reasoning</span> : null}</dd>
               </>
             ) : null}
           </dl>
@@ -348,7 +348,7 @@ function EvidenceTab({ job, actions }: { job: LiveJob; actions: WorkerActions })
 
 function BriefTab({ job, now }: { job: LiveJob; now: number }) {
   const rows: Array<[string, string | undefined | null]> = [
-    ["Model", [job.model, job.effort].filter(Boolean).join(" · ")],
+    ["Model", [job.model, job.effort && `${job.effort} effort`].filter(Boolean).join(", ")],
     ["Sandbox", job.sandbox],
     ["Role", job.role],
     ["Working directory", job.cwd],
@@ -463,6 +463,7 @@ export function WorkerDetail({ job, room, now, busy, actions, onBack }: { job: L
         busy={busy}
         onSend={text => actions.steer(job, text)}
         stopLabel={confirmStop ? "Confirm stop" : "Stop"}
+        stopArmed={confirmStop}
         onStop={() => {
           if (!confirmStop) {
             setConfirmStop(true);
@@ -494,11 +495,16 @@ export function WorkerDetail({ job, room, now, busy, actions, onBack }: { job: L
               <Icon name="back" />
             </button>
           ) : null}
-          <h1 class="detail-title">{job.workerName}</h1>
-          <span class="status-pill" data-tone={waiting ? "waiting" : undefined} data-status={job.status}>
-            <StatusMark status={job.status} />
-            {statusLabel(job.status)}
-          </span>
+          <Seal name={job.workerName} status={job.status} size="lg" />
+          <div class="detail-title-main">
+            <h1 class="detail-title is-name" title={job.workerName}>
+              {job.workerName}
+            </h1>
+            <span class="status-pill" data-tone={waiting ? "waiting" : undefined} data-status={job.status}>
+              {statusLabel(job.status)}
+              <span class="status-time">{elapsed(job.startedAt, job.completedAt, now)}</span>
+            </span>
+          </div>
         </div>
         <Meta>
           {job.roundtable ? (
@@ -508,9 +514,8 @@ export function WorkerDetail({ job, room, now, busy, actions, onBack }: { job: L
           ) : (
             job.role || job.kind
           )}
-          {metaModel}
+          {metaModel ? <span title={[job.model, job.effort && `${job.effort} effort`].filter(Boolean).join(", ")}>{metaModel}</span> : null}
           {job.sandbox}
-          {elapsed(job.startedAt, job.completedAt, now)}
           {job.usage?.totalTokens ? `${compactNumber(job.usage.totalTokens)} tokens` : null}
         </Meta>
         <Tabs<Tab>
@@ -545,14 +550,18 @@ export function WorkerDetail({ job, room, now, busy, actions, onBack }: { job: L
         }}
       >
         {tab === "activity" ? (
-          <div class="timeline">
+          <div class="timeline" data-status={job.status}>
             {nodes.length === 0 && !waiting ? <p class="muted small">{running ? "Waiting for the first event…" : "No activity recorded."}</p> : null}
             {nodes.map(node => (
               <Node key={node.key} node={node} job={job} actions={actions} />
             ))}
             {running ? (
               <div class="tl-live">
-                <span class="spinner" /> Working · {elapsed(job.startedAt, null, now)}
+                <span class="tl-icon">
+                  <span class="spinner" />
+                </span>
+                <span>Working</span>
+                <span class="tl-aside">{elapsed(job.startedAt, null, now)}</span>
               </div>
             ) : null}
             {waiting ? (

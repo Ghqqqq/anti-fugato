@@ -71,11 +71,11 @@ export function Journal({ entries, jobs, now, onBack, onOpenWorker }: { entries:
                       {e.jobIds.map(id => (
                         names.has(id) ? (
                           <button key={id} type="button" class="ref" onClick={() => onOpenWorker(id)}>
-                            {names.get(id)}
+                            <span class="ref-text">{names.get(id)}</span>
                           </button>
                         ) : (
                           <span key={id} class="ref is-static">
-                            {id}
+                            <span class="ref-text">{id}</span>
                           </span>
                         )
                       ))}

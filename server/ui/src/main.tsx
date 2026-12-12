@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { app, applyHostContext, callAction, openFile, pollState, reportHostContext } from "./bridge";
 import { splitChairPost } from "./format";
 import { Journal } from "./journal";
-import { Overview, summaryLine } from "./list";
+import { Overview, Summary } from "./list";
 import { RoomDetail, type RoomActions } from "./room";
 import { scopeLive, type ScopeMode } from "./scope";
 import type { LiveJob, LiveRoom, LiveState, Selection } from "./types";
@@ -287,9 +287,10 @@ function Root() {
     <div class="app" ref={rootRef} data-layout={wide ? "wide" : "narrow"} data-view={showDetail ? "detail" : "list"}>
       <header class="topbar">
         <div class="brand">
-          <span class="brand-mark" data-state={waiting ? "waiting" : isBusyState(view) ? "live" : "idle"} aria-hidden="true" />
           <span class="brand-name">Codex Live</span>
-          <span class="brand-sub">{conn === "connecting" ? "Connecting…" : summaryLine(view)}</span>
+          <span class="brand-sub" data-state={waiting ? "waiting" : isBusyState(view) ? "live" : "idle"}>
+            {conn === "connecting" ? "Connecting…" : <Summary live={view} elsewhere={scope?.mode === "conversation" ? scope.elsewhereWaiting : 0} />}
+          </span>
         </div>
         <div class="topbar-actions">
           <button

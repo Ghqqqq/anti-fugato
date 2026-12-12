@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.3.3
+
+A visual pass over Codex Live.
+
+- **Workers are seals.** Each worker shows its initial in a circle whose ring
+  carries its state: a moving arc while it works, an amber ring when it waits
+  for you, a small done, failed or stopped badge once it finishes. Roundtables
+  use a square tile, so they never read as workers. This replaces the thin
+  status circles that looked like radio buttons.
+- **Matches the host theme.** Background, text and font come from Antigravity's
+  design tokens, and every hover, selection and border shade is mixed from
+  them instead of mixing our own greys into the host's colours.
+- **Activity reads as a timeline.** Commands, edits and messages sit on one
+  rail; the report, a pending question, steers and errors are marked on it in
+  their own colour.
+- **Calmer details.** The worker header puts the status and elapsed time in one
+  pill. Roundtable posts lead with their kind as a coloured word instead of a
+  filled badge. Filter chips wrap instead of running off the edge. The composer
+  is a single row, and its send button no longer turns washed-out blue while it
+  is disabled. Stop turns red when it asks for confirmation.
+- **The top bar says what waits.** It reads, for example, "1 waiting, 2
+  running", and "1 waiting elsewhere" when a worker in another conversation
+  needs an answer (this replaces the status dot).
+- **Readable at any width and contrast.** Secondary text that the host does
+  not define is mixed from its text and background at about 5:1, and faint grey
+  is kept for decoration only. The open item in the list gets an accent bar, not
+  just a tint. In a narrow pane the status drops below a worker's name instead
+  of squeezing it, and the composer's buttons move under the input. Roundtable
+  filters and post kinds move with the arrow keys, and reduced motion stops the
+  spinning rings.
+- **Host theme diagnostics.** The host-context record now keeps the values of
+  Antigravity's design tokens (colours and fonts only, behind a strict
+  allowlist), so the pane can be tuned to the real theme.
+
 ## 0.3.2
 
 Every Antigravity conversation shares one Anti-Fugato server, so until now
