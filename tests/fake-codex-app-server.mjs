@@ -4,6 +4,8 @@
  * including real stdio spawning of `parent-bridge-mcp.mjs` for `ask_parent`.
  */
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import process from "node:process";
 import { createJsonLineReader } from "../server/lib/app-server-client.mjs";
 
@@ -11,6 +13,21 @@ let threadCounter = 0;
 let turnCounter = 0;
 const threads = new Map();
 const activeTurns = new Map();
+const gates = new Map();
+const historyDir = process.argv[2] === "--history-dir" ? process.argv[3] : null;
+if (historyDir) fs.mkdirSync(historyDir, { recursive: true });
+
+function historyFile(threadId) {
+  return path.join(historyDir, `${encodeURIComponent(threadId)}.json`);
+}
+
+function pause(method, phase, resume) {
+  const gate = gates.get(method);
+  if (!gate || gate.phase !== phase || gate.resume) return false;
+  gate.resume = resume;
+  send({ id: gate.id, result: {} });
+  return true;
+}
 
 function send(msg) {
   process.stdout.write(`${JSON.stringify(msg)}\n`);
@@ -202,6 +219,13 @@ function runTurn(threadId, turnId, text) {
     if (turnState.interrupted) return;
     const prevTokens = thread.totalTokens || 0;
     thread.totalTokens = prevTokens + 1500;
+    let summary = `Done on ${threadId}: ${text.slice(0, 80)}`;
+    if (text.includes("PRODUCE_SENTINEL")) summary = `sentinel:${turnId}`;
+    if (text.includes("READ_HISTORY")) summary = thread.history.join("\n");
+    thread.history.push(summary);
+    if (historyDir) {
+      fs.writeFileSync(historyFile(threadId), JSON.stringify({ history: thread.history, totalTokens: thread.totalTokens }));
+    }
 
     send({
       method: "item/started",
@@ -278,7 +302,7 @@ function runTurn(threadId, turnId, text) {
         item: {
           id: `msg_${turnId}`,
           type: "agentMessage",
-          text: `Done on ${threadId}: ${text.slice(0, 80)}`
+          text: summary
         }
       }
     });
@@ -288,9 +312,30 @@ function runTurn(threadId, turnId, text) {
 }
 
 const reader = createJsonLineReader(
-  line => {
+  function receive(line) {
     const msg = JSON.parse(line);
     const { id, method, params } = msg;
+
+    if (method === "fake/hold") {
+      gates.set(params.method, { id, phase: params.phase || "request" });
+      return;
+    }
+    if (method === "fake/release") {
+      const gate = gates.get(params.method);
+      gates.delete(params.method);
+      gate.resume();
+      return send({ id, result: {} });
+    }
+    if (method === "fake/notify") {
+      for (const event of params.events) send(event);
+      return send({ id, result: {} });
+    }
+    if (method === "fake/history") return send({ id, result: threads.get(params.threadId)?.history || [] });
+    if (pause(method, "request", () => receive(line))) return;
+    const reply = result => {
+      const respond = () => send({ id, result });
+      if (!pause(method, "reply", respond)) respond();
+    };
 
     if (method === "initialize") {
       return send({ id, result: { userAgent: "fake-codex/0.1.0" } });
@@ -320,32 +365,35 @@ const reader = createJsonLineReader(
       });
     }
     if (method === "thread/start") {
-      const threadId = `thr_fake_${++threadCounter}`;
+      const threadId = `thr_fake_${process.pid}_${++threadCounter}`;
       threads.set(threadId, {
         id: threadId,
         cwd: params?.cwd || process.cwd(),
         config: params?.config || {},
+        history: [],
         totalTokens: 0
       });
-      return send({ id, result: { thread: { id: threadId } } });
+      return reply({ thread: { id: threadId } });
     }
     if (method === "thread/resume") {
       const threadId = params?.threadId;
-      if (!threads.has(threadId)) {
-        threads.set(threadId, {
-          id: threadId,
-          cwd: params?.cwd || process.cwd(),
-          config: params?.config || {},
-          totalTokens: 0
-        });
-      }
-      return send({ id, result: { thread: { id: threadId } } });
+      const saved = historyDir && fs.existsSync(historyFile(threadId))
+        ? JSON.parse(fs.readFileSync(historyFile(threadId), "utf8"))
+        : threads.get(threadId);
+      threads.set(threadId, {
+        id: threadId,
+        cwd: params?.cwd || process.cwd(),
+        config: params?.config || {},
+        history: saved?.history || [],
+        totalTokens: saved?.totalTokens || 0
+      });
+      return reply({ thread: { id: threadId } });
     }
     if (method === "turn/start") {
       const threadId = params?.threadId;
-      const turnId = `turn_fake_${++turnCounter}`;
+      const turnId = `turn_fake_${process.pid}_${++turnCounter}`;
       const text = params?.input?.[0]?.text || "";
-      send({ id, result: { turn: { id: turnId } } });
+      reply({ turn: { id: turnId } });
       runTurn(threadId, turnId, text);
       return;
     }
@@ -355,13 +403,13 @@ const reader = createJsonLineReader(
       if (!turnState) {
         return send({ id, error: { code: -32000, message: "No matching active turn" } });
       }
-      send({ id, result: { turnId: turnState.turnId } });
+      reply({ turnId: turnState.turnId });
       turnState.onSteer?.(steerText);
       return;
     }
     if (method === "turn/interrupt") {
       const turnState = activeTurns.get(params?.turnId);
-      send({ id, result: {} });
+      reply({});
       if (turnState) {
         turnState.interrupted = true;
         send({
@@ -374,9 +422,11 @@ const reader = createJsonLineReader(
     }
     if (method === "review/start") {
       const threadId = params?.threadId;
-      const turnId = `turn_rev_${++turnCounter}`;
-      send({ id, result: { turn: { id: turnId } } });
+      const turnId = `turn_rev_${process.pid}_${++turnCounter}`;
+      activeTurns.set(turnId, { threadId, turnId });
+      reply({ turn: { id: turnId } });
       setTimeout(() => {
+        if (!activeTurns.delete(turnId)) return;
         send({ method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress" } } });
         send({
           method: "item/completed",

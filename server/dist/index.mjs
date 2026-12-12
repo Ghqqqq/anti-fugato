@@ -21892,9 +21892,17 @@ function ensureDir(dirPath) {
 function atomicWriteJson(filePath, data) {
   ensureDir(path2.dirname(filePath));
   const tmpPath = `${filePath}.tmp.${process4.pid}.${crypto.randomBytes(4).toString("hex")}`;
-  fs3.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
+  try {
+    fs3.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
 `, { encoding: "utf8", mode: 384 });
-  fs3.renameSync(tmpPath, filePath);
+    fs3.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      fs3.rmSync(tmpPath, { force: true });
+    } catch {
+    }
+    throw err;
+  }
 }
 var LOCK_STALE_MS = 1e4;
 var LOCK_WAIT_MS = 2e3;
@@ -21922,44 +21930,71 @@ function pidAlive(pid) {
     return err?.code === "EPERM";
   }
 }
-function lockAbandoned(lockPath, stat) {
+function lockAbandoned(lockPath, stat, confirmed) {
   let holder = NaN;
   try {
     holder = Number.parseInt(fs3.readFileSync(lockPath, "utf8"), 10);
   } catch {
   }
-  if (Number.isInteger(holder) && holder > 0) return !pidAlive(holder) || Date.now() - stat.mtimeMs > LOCK_STALE_MS * 6;
-  return Date.now() - stat.mtimeMs > LOCK_STALE_MS;
+  const known = Number.isInteger(holder) && holder > 0;
+  if (known && !pidAlive(holder)) return true;
+  return confirmed && Date.now() - stat.mtimeMs > LOCK_STALE_MS * (known ? 6 : 1);
+}
+function reapLock(lockPath, ino) {
+  const tombstone = `${lockPath}.reap.${process4.pid}.${crypto.randomBytes(8).toString("hex")}`;
+  fs3.renameSync(lockPath, tombstone);
+  try {
+    let moved;
+    try {
+      moved = fs3.statSync(tombstone);
+    } catch {
+    }
+    if (moved?.ino !== ino) {
+      try {
+        fs3.linkSync(tombstone, lockPath);
+      } catch (err) {
+        if (err?.code !== "EEXIST") throw err;
+      }
+    }
+  } finally {
+    fs3.rmSync(tombstone, { force: true });
+  }
 }
 function withFileLock(lockPath, fn, { waitMs = LOCK_WAIT_MS, onTimeout = "run" } = {}) {
   if (heldLocks.has(lockPath)) return fn();
   ensureDir(path2.dirname(lockPath));
   const deadline = performance.now() + waitMs;
+  const confirmMs = Math.max(1e3, waitMs / 2);
+  let observed = null;
   let fd = null;
-  while (fd === null) {
+  do {
     try {
       fd = fs3.openSync(lockPath, "wx", 384);
       fs3.writeSync(fd, `${process4.pid}
 `);
+      break;
     } catch (err) {
-      if (fd !== null || err?.code !== "EEXIST") break;
-      let stat = null;
-      try {
-        stat = fs3.statSync(lockPath);
-      } catch {
-        continue;
-      }
-      if (lockAbandoned(lockPath, stat)) {
+      if (fd !== null) break;
+      if (err?.code === "EEXIST") {
         try {
-          if (fs3.statSync(lockPath).ino === stat.ino) fs3.rmSync(lockPath, { force: true });
+          const stat = fs3.statSync(lockPath);
+          const now = performance.now();
+          if (observed?.ino !== stat.ino) observed = { ino: stat.ino, since: now };
+          if (lockAbandoned(lockPath, stat, now - observed.since >= confirmMs)) {
+            reapLock(lockPath, stat.ino);
+            observed = null;
+          }
         } catch {
+          observed = null;
         }
-        continue;
+      } else {
+        observed = null;
       }
-      if (performance.now() >= deadline) break;
-      sleepSync(5 + Math.floor(Math.random() * 20));
     }
-  }
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) break;
+    sleepSync(Math.min(remaining, 5 + Math.floor(Math.random() * 21)));
+  } while (performance.now() < deadline);
   if (fd === null && onTimeout === "throw") throw new LockBusyError(lockPath);
   if (fd === null && onTimeout === "skip") return void 0;
   if (fd !== null) heldLocks.add(lockPath);
@@ -23411,6 +23446,14 @@ function pidAlive2(pid) {
     return err?.code === "EPERM";
   }
 }
+function readHeartbeat(file) {
+  try {
+    const record2 = JSON.parse(fs6.readFileSync(file, "utf8"));
+    return Number.isInteger(record2?.pid) && record2.pid > 0 ? record2 : null;
+  } catch (err) {
+    return err?.code === "ENOENT" ? void 0 : null;
+  }
+}
 var InstanceRegistry = class {
   constructor(dataDir, { heartbeatMs = HEARTBEAT_MS, staleMs = OWNER_STALE_MS, staleConfirmMs = 2 * HEARTBEAT_MS } = {}) {
     this.dir = path6.join(path6.resolve(dataDir), "instances");
@@ -23465,16 +23508,20 @@ var InstanceRegistry = class {
     if (id === this.self.instanceId) return true;
     const file = this.file(id);
     if (!file) return false;
-    const rec = safeReadJson(file, null);
-    if (!rec || !pidAlive2(rec.pid)) return false;
-    const beatAt = Date.parse(rec.heartbeatAt || "");
-    if (Number.isFinite(beatAt) && Date.now() - beatAt <= this.staleMs) {
+    const rec = readHeartbeat(file);
+    if (rec === void 0 || rec && !pidAlive2(rec.pid)) {
+      this.staleSince.delete(id);
+      return false;
+    }
+    const beatAt = typeof rec?.heartbeatAt === "string" ? rec.heartbeatAt : null;
+    if (beatAt && Date.now() - Date.parse(beatAt) <= this.staleMs) {
       this.staleSince.delete(id);
       return true;
     }
     const now = performance2.now();
-    if (!this.staleSince.has(id)) this.staleSince.set(id, now);
-    return now - this.staleSince.get(id) < this.staleConfirmMs;
+    const previous = this.staleSince.get(id);
+    if (previous?.beatAt !== beatAt) this.staleSince.set(id, { beatAt, since: now });
+    return now - this.staleSince.get(id).since < this.staleConfirmMs;
   }
   /** Drop heartbeat files of processes that are long gone. */
   prune() {
@@ -23487,14 +23534,12 @@ var InstanceRegistry = class {
     for (const name of names) {
       if (!name.endsWith(".json")) continue;
       const file = path6.join(this.dir, name);
-      const rec = safeReadJson(file, null);
-      const beatAt = Date.parse(rec?.heartbeatAt || "");
-      const dead = !rec || !Number.isFinite(beatAt) || Date.now() - beatAt > PRUNE_AFTER_MS || !pidAlive2(rec.pid);
-      if (dead && rec?.instanceId !== this.self.instanceId) {
-        try {
-          fs6.rmSync(file, { force: true });
-        } catch {
-        }
+      const rec = readHeartbeat(file);
+      if (rec === void 0 || rec?.instanceId === this.self.instanceId) continue;
+      try {
+        const dead = rec ? !pidAlive2(rec.pid) : Date.now() - fs6.statSync(file).mtimeMs > PRUNE_AFTER_MS;
+        if (dead) fs6.rmSync(file, { force: true });
+      } catch {
       }
     }
   }
@@ -23511,6 +23556,8 @@ var QUESTION_TIMEOUT_MS = 9e5;
 var ACTIVE_STATUSES2 = /* @__PURE__ */ new Set(["running", "queued", "needs_answer"]);
 var TERMINAL_STATUSES2 = /* @__PURE__ */ new Set(["completed", "failed", "cancelled"]);
 var ORPHAN_SWEEP_MS = 1e4;
+var RECONCILE_INDEX_MS = 6e4;
+var MAX_RETIRED_TURNS = 16;
 var FOREIGN_WAIT_POLL_MS = 1e3;
 function countDiffLines(diffText) {
   if (typeof diffText !== "string" || !diffText) return { added: 0, removed: 0 };
@@ -23565,6 +23612,8 @@ var CodexRuntime = class extends EventEmitter {
     this.questionTimeoutMs = options.questionTimeoutMs || QUESTION_TIMEOUT_MS;
     this.store = new StateStore(this.dataDir);
     this.forum = new ForumStore(this.dataDir);
+    this.store.reconcileIndex();
+    this._lastReconcileAt = Date.now();
     const existingNames = this.store.listIndex().map((j) => j.workerName).filter(Boolean);
     this.nameAllocator = new WorkerNameAllocator(existingNames);
     this.instances = new InstanceRegistry(this.dataDir, options.instanceOptions);
@@ -23574,6 +23623,9 @@ var CodexRuntime = class extends EventEmitter {
     this._lastSweepAt = 0;
     this.jobs = /* @__PURE__ */ new Map();
     this.threadToJob = /* @__PURE__ */ new Map();
+    this.retiredTurns = /* @__PURE__ */ new Map();
+    this.pendingStarts = /* @__PURE__ */ new Map();
+    this.interrupts = /* @__PURE__ */ new WeakMap();
     this.pendingQuestionResolvers = /* @__PURE__ */ new Map();
     this._sweepOrphans(true);
     this.client = null;
@@ -23720,7 +23772,11 @@ var CodexRuntime = class extends EventEmitter {
       options: questionObj.options,
       summary: `Asked parent (${questionId}): ${truncateText(questionObj.question, 120)}`
     });
-    this._persistAndNotify(job, "needs_answer");
+    if (!this._persistAndNotify(job, "needs_answer")) {
+      socket.end(`${JSON.stringify({ ok: false, error: "Worker turn is no longer available." })}
+`);
+      return;
+    }
     const timer = setTimeout(() => {
       const entry = this.pendingQuestionResolvers.get(job.id);
       if (!entry || entry.question.id !== questionId) return;
@@ -23774,13 +23830,13 @@ var CodexRuntime = class extends EventEmitter {
   _resolveActiveJobForBridge(jobId, threadId) {
     if (jobId) {
       const byId = this.jobs.get(jobId);
-      if (byId && (byId.status === "running" || byId.status === "queued")) return byId;
+      if (byId && !byId._cancelRequested && (byId.status === "running" || byId.status === "queued")) return byId;
     }
     if (threadId) {
       const mapped = this.threadToJob.get(threadId);
       if (mapped) {
         const byThread = this.jobs.get(mapped);
-        if (byThread && (byThread.status === "running" || byThread.status === "queued")) return byThread;
+        if (byThread && !byThread._cancelRequested && (byThread.status === "running" || byThread.status === "queued")) return byThread;
       }
     }
     return null;
@@ -23817,7 +23873,7 @@ var CodexRuntime = class extends EventEmitter {
     for (const job of this.jobs.values()) {
       if (job.status === "running" || job.status === "queued" || job.status === "needs_answer") {
         this._rejectPendingQuestion(job.id, err);
-        job.status = "failed";
+        job.status = job._cancelRequested ? "cancelled" : "failed";
         job.pendingQuestion = null;
         job.error = err?.message || "Codex app-server disconnected unexpectedly.";
         job.completedAt = nowIso2();
@@ -23888,10 +23944,20 @@ var CodexRuntime = class extends EventEmitter {
     const now = Date.now();
     if (!force && now - this._lastSweepAt < ORPHAN_SWEEP_MS) return;
     this._lastSweepAt = now;
+    this._flushUnsaved();
+    if (now - this._lastReconcileAt >= RECONCILE_INDEX_MS) {
+      this.store.reconcileIndex();
+      this._lastReconcileAt = now;
+    }
     for (const summary of this.store.listIndex()) {
-      if (!ACTIVE_STATUSES2.has(summary.status) || this.instances.isAlive(summary.owner)) continue;
+      if (!ACTIVE_STATUSES2.has(summary.status) || this._hasDriver(summary)) continue;
       this._interruptOrphan(summary.id);
     }
+  }
+  _hasDriver(job) {
+    if (job.owner?.instanceId !== this.instanceId) return this.instances.isAlive(job.owner);
+    const local = this.jobs.get(job.id);
+    return this._isLocal(local) && (ACTIVE_STATUSES2.has(local.status) || Boolean(local._unsaved)) && (local.turnCount ?? 1) === (job.turnCount ?? 1);
   }
   /**
    * Mark one job interrupted if it is still active and its owner is gone, re-checked
@@ -23899,19 +23965,23 @@ var CodexRuntime = class extends EventEmitter {
    */
   _interruptOrphan(jobId) {
     return this.store.updateJob(jobId, (full) => {
-      if (!ACTIVE_STATUSES2.has(full.status) || this.instances.isAlive(full.owner)) return false;
+      if (TERMINAL_STATUSES2.has(full.status)) {
+        return this.store.listIndex().some((entry) => entry.id === jobId && ACTIVE_STATUSES2.has(entry.status));
+      }
+      if (!ACTIVE_STATUSES2.has(full.status) || this._hasDriver(full)) return false;
       full.status = "cancelled";
       full.pendingQuestion = null;
-      full.error = full.error || "The Anti-Fugato server process running this worker exited before it finished.";
+      const stranded = full.owner?.instanceId === this.instanceId;
+      full.error ||= stranded ? "The Anti-Fugato server lost the active turn for this worker." : "The Anti-Fugato server process running this worker exited before it finished.";
       full.completedAt = full.completedAt || nowIso2();
       full.updatedAt = nowIso2();
-      this._appendActivity(full, { type: "cancelled", summary: "Interrupted: its server process exited" });
+      this._appendActivity(full, { type: "cancelled", summary: stranded ? "Interrupted: lost active turn" : "Interrupted: its server process exited" });
     });
   }
   /** The job as it is now, after interrupting it if its owner is gone. */
   _settleForeign(job) {
     if (!job || this._isLocal(job) || !ACTIVE_STATUSES2.has(job.status)) return job;
-    if (this.instances.isAlive(job.owner)) return job;
+    if (this._hasDriver(job)) return job;
     return this._interruptOrphan(job.id) || job;
   }
   /** True when this process drives the job's Codex thread. */
@@ -23933,7 +24003,7 @@ var CodexRuntime = class extends EventEmitter {
   /** Refuse live actions on a job another process drives; interrupt it if that process is gone. */
   _assertDrivable(job, action) {
     if (this._isLocal(job) || !ACTIVE_STATUSES2.has(job.status)) return;
-    if (this.instances.isAlive(job.owner)) {
+    if (this._hasDriver(job)) {
       throw new Error(
         `Worker ${job.workerName} (${job.id}) is running in another Anti-Fugato server process (another Antigravity window or the agy CLI, pid ${job.owner?.pid ?? "unknown"}). ${action} it from there.`
       );
@@ -23947,10 +24017,67 @@ var CodexRuntime = class extends EventEmitter {
     this.nameAllocator.observe(this.store.listIndex().map((j) => j.workerName));
     return this.nameAllocator.allocate(requested);
   }
-  _persistAndNotify(job, eventType = "activity") {
-    this.store.saveJob(job);
+  _dropLocal(job) {
+    if (this.jobs.get(job.id) !== job) return;
+    this._retireTurn(job.id, job.turnId);
+    this.jobs.delete(job.id);
+    this._rejectPendingQuestion(job.id, new Error("Worker turn is no longer available."));
+  }
+  _ownsActiveTurn(fresh, generation) {
+    return fresh?.owner?.instanceId === this.instanceId && (fresh.turnCount ?? 1) === generation && ACTIVE_STATUSES2.has(fresh.status);
+  }
+  _canDispatch(job, generation) {
+    if (job._cancelRequested || !ACTIVE_STATUSES2.has(job.status)) return false;
+    const fresh = this.store.loadJob(job.id);
+    if (this._isLocal(job) && job.turnCount === generation && this._ownsActiveTurn(fresh, generation) && !fresh._cancelRequested) return true;
+    this._dropLocal(job);
+    throw new Error(`Worker ${job.id} no longer owns turn ${generation}; check its current status.`);
+  }
+  _persistAndNotify(job, eventType = "activity", generation = job.turnCount ?? 1) {
+    let saved = false;
+    if (this._isLocal(job) && (job.turnCount ?? 1) === generation) {
+      delete job._unsaved;
+      try {
+        saved = Boolean(this.store.saveJobIf(job, (fresh) => !fresh || this._ownsActiveTurn(fresh, generation), { onBusy: "throw" }));
+      } catch (err) {
+        if (!(err instanceof LockBusyError)) throw err;
+        job._unsaved = true;
+        this._scheduleFlush();
+        saved = true;
+      }
+    }
+    if (!saved) {
+      this._dropLocal(job);
+      return false;
+    }
+    if (TERMINAL_STATUSES2.has(job.status)) this._retireTurn(job.id, job.turnId);
     this.emit(`job:${job.id}`, { type: eventType, job });
     this.emit("change", { type: eventType, jobId: job.id, status: job.status });
+    return true;
+  }
+  /** Retry writes that a busy state lock deferred (see _persistAndNotify). */
+  _flushUnsaved() {
+    for (const job of [...this.jobs.values()]) {
+      if (job._unsaved && this._isLocal(job)) this._persistAndNotify(job, "activity", job.turnCount ?? 1);
+    }
+  }
+  _scheduleFlush() {
+    if (this._flushTimer) return;
+    this._flushTimer = setTimeout(() => {
+      this._flushTimer = null;
+      try {
+        this._flushUnsaved();
+      } catch {
+      }
+    }, 500);
+    this._flushTimer.unref?.();
+  }
+  _retireTurn(jobId, turnId) {
+    if (!turnId) return;
+    const ids = this.retiredTurns.get(jobId) ?? /* @__PURE__ */ new Set();
+    ids.add(turnId);
+    if (ids.size > MAX_RETIRED_TURNS) ids.delete(ids.values().next().value);
+    this.retiredTurns.set(jobId, ids);
   }
   _handleCodexNotification(msg) {
     const method = msg.method;
@@ -23959,15 +24086,23 @@ var CodexRuntime = class extends EventEmitter {
     if (!threadId) return;
     const jobId = this.threadToJob.get(threadId);
     if (!jobId) return;
+    const turnId = params.turnId || params.turn?.id || params.item?.turnId || params.item?.turn?.id;
+    if (turnId && this.retiredTurns.get(jobId)?.has(turnId)) return;
+    const starting = this.pendingStarts.get(threadId);
+    if (turnId && starting?.job._cancelRequested && !starting.job.turnId) {
+      this._retireTurn(jobId, turnId);
+      void this._interruptTurn(starting.job, starting.client, turnId);
+      return;
+    }
     const job = this.jobs.get(jobId);
     if (!job) return;
     if (!ACTIVE_STATUSES2.has(job.status) || job.owner?.instanceId !== this.instanceId) return;
     if (job.threadId && threadId !== job.threadId) return;
+    if (turnId && job.turnId && turnId !== job.turnId) return;
+    if (!job.turnId && starting && starting.job !== job) return;
+    if (turnId && !job.turnId && (method.startsWith("turn/") || method.startsWith("item/"))) job.turnId = turnId;
     switch (method) {
       case "turn/started": {
-        if (params.turn?.id) {
-          job.turnId = params.turn.id;
-        }
         job.updatedAt = nowIso2();
         this._appendActivity(job, {
           type: "turn",
@@ -24231,7 +24366,7 @@ var CodexRuntime = class extends EventEmitter {
     enableAskParent = true,
     roundtableRoomId = null,
     roundtableMember = null
-  }) {
+  }, kind = "task") {
     if (typeof prompt !== "string" || !prompt.trim()) {
       throw new Error("`prompt` must be a non-empty string.");
     }
@@ -24261,26 +24396,35 @@ var CodexRuntime = class extends EventEmitter {
       memberInstructions = buildMemberSystemInstructions(room.roomId, member);
     }
     const profile = resolveDispatchProfile({ role: effectiveRole, model, effort: effectiveEffort, sandbox });
-    const jobId = `job_${Date.now().toString(36)}_${crypto4.randomBytes(3).toString("hex")}`;
-    const workerName = this._allocateName(effectiveName);
-    if (enableAskParent || roundtableBinding) {
-      await this.ensureIpcServer();
-    }
-    const client = await this.ensureClient();
+    return this._startNewJob({
+      name: effectiveName,
+      kind: roundtableBinding ? "roundtable" : kind,
+      roundtable: roundtableBinding,
+      conversation,
+      profile,
+      cwd: resolvedCwd,
+      prompt: prompt.trim(),
+      enableAskParent,
+      developerInstructions: [WORKER_DEVELOPER_INSTRUCTIONS, memberInstructions, developerInstructions].filter(Boolean).join("\n\n")
+    });
+  }
+  async _startNewJob({ name, kind, roundtable = null, conversation, profile, cwd, prompt, enableAskParent, developerInstructions, review }) {
+    const jobId = `${review ? "rev" : "job"}_${Date.now().toString(36)}_${crypto4.randomBytes(3).toString("hex")}`;
+    const workerName = this._allocateName(name);
     const job = {
       id: jobId,
       workerName,
       owner: this.owner,
       ...turnConversation(conversation),
-      kind: roundtableBinding ? "roundtable" : "task",
-      roundtable: roundtableBinding,
+      kind,
+      roundtable,
       status: "queued",
       role: profile.role,
       model: profile.model,
       effort: profile.effort,
       sandbox: profile.sandbox,
-      cwd: resolvedCwd,
-      prompt: prompt.trim(),
+      cwd,
+      prompt,
       threadId: null,
       turnId: null,
       turnCount: 1,
@@ -24299,23 +24443,29 @@ var CodexRuntime = class extends EventEmitter {
       reportDeliveredAt: null,
       endingNoticedAt: null
     };
-    this.jobs.set(job.id, job);
-    if (roundtableBinding) {
-      this.forum.linkMemberJob(roundtableBinding.roomId, roundtableBinding.memberName, job.id);
-    }
-    this._persistAndNotify(job, "created");
-    const devParts = [WORKER_DEVELOPER_INSTRUCTIONS, memberInstructions, developerInstructions].filter(Boolean);
-    const devInstructions = devParts.join("\n\n");
-    const config2 = enableAskParent || roundtableBinding ? this._buildParentBridgeConfig(job.id, null, roundtableBinding) : void 0;
+    const generation = job.turnCount;
     try {
+      this.jobs.set(job.id, job);
+      if (roundtable) this.forum.linkMemberJob(roundtable.roomId, roundtable.memberName, job.id);
+      this._persistAndNotify(job, "created", generation);
+      if (!this._canDispatch(job, generation)) return buildReportV2(job);
+      let config2;
+      if (enableAskParent || roundtable) {
+        await this.ensureIpcServer();
+        if (!this._canDispatch(job, generation)) return buildReportV2(job);
+        config2 = this._buildParentBridgeConfig(job.id, null, roundtable);
+      }
+      const client = await this.ensureClient();
+      if (!this._canDispatch(job, generation)) return buildReportV2(job);
       const threadRes = await client.request("thread/start", {
-        cwd: resolvedCwd,
+        cwd,
         model: profile.model,
         sandbox: profile.sandbox,
         approvalPolicy: "never",
-        developerInstructions: devInstructions,
+        ...developerInstructions ? { developerInstructions } : {},
         ...config2 && Object.keys(config2).length ? { config: config2 } : {}
       });
+      if (!this._canDispatch(job, generation)) return buildReportV2(job);
       const threadId = threadRes?.thread?.id;
       if (!threadId) {
         throw new Error("codex thread/start returned no thread ID.");
@@ -24327,30 +24477,61 @@ var CodexRuntime = class extends EventEmitter {
       this.threadToJob.set(threadId, job.id);
       this._appendActivity(job, {
         type: "started",
-        summary: `Started ${workerName} (${profile.model}/${profile.effort}, ${profile.sandbox})`
+        summary: review ? `Started read-only review (${review.scope})` : `Started ${workerName} (${profile.model}/${profile.effort}, ${profile.sandbox})`
       });
-      this._persistAndNotify(job, "started");
-      const turnRes = await client.request("turn/start", {
-        threadId,
-        cwd: resolvedCwd,
-        model: profile.model,
-        effort: profile.effort,
-        approvalPolicy: "never",
-        input: [{ type: "text", text: prompt.trim(), text_elements: [] }]
-      });
-      if (turnRes?.turn?.id) {
-        job.turnId = turnRes.turn.id;
-        job.updatedAt = nowIso2();
-        this._persistAndNotify(job, "activity");
-      }
-      return buildReportV2(job);
+      this._persistAndNotify(job, "started", generation);
+      return await this._dispatchTurn(job, generation, client, prompt, review?.codexTarget);
     } catch (err) {
+      return this._startupFailure(job, generation, err);
+    }
+  }
+  _startupFailure(job, generation, err) {
+    if (job?._cancelRequested) return buildReportV2(job);
+    if (this._isLocal(job) && job.turnCount === generation && ACTIVE_STATUSES2.has(job.status)) {
+      this._rejectPendingQuestion(job.id, err);
+      job.pendingQuestion = null;
       job.status = "failed";
-      job.error = err?.message || "Failed to start Codex task.";
+      job.error = err?.message || "Failed to start Codex turn.";
       job.completedAt = nowIso2();
       job.updatedAt = job.completedAt;
-      this._persistAndNotify(job, "done");
-      throw err;
+      this._persistAndNotify(job, "done", generation);
+    }
+    throw err;
+  }
+  async _dispatchTurn(job, generation, client, prompt, target = null) {
+    const { threadId } = job;
+    const previous = this.pendingStarts.get(threadId);
+    if (previous && !previous.job.turnId) await previous.request.catch(() => {
+    });
+    if (!this._canDispatch(job, generation)) return buildReportV2(job);
+    const request = target ? client.request("review/start", { threadId, target }) : client.request("turn/start", {
+      threadId,
+      cwd: job.cwd,
+      model: job.model,
+      effort: job.effort,
+      approvalPolicy: "never",
+      input: [{ type: "text", text: prompt, text_elements: [] }]
+    });
+    const starting = { request, job, client };
+    this.pendingStarts.set(threadId, starting);
+    try {
+      const result = await request;
+      const turnId = result?.turn?.id;
+      if (job._cancelRequested && turnId && !job.turnId) {
+        this._retireTurn(job.id, turnId);
+        await this._interruptTurn(job, client, turnId);
+      }
+      if (!this._canDispatch(job, generation)) return buildReportV2(job);
+      if (turnId && !job.turnId) {
+        job.turnId = turnId;
+        job.updatedAt = nowIso2();
+        if (!this._persistAndNotify(job, "activity", generation)) {
+          throw new Error(`Could not record turn ${generation} for worker ${job.id}.`);
+        }
+      }
+      return buildReportV2(job);
+    } finally {
+      if (this.pendingStarts.get(threadId) === starting) this.pendingStarts.delete(threadId);
     }
   }
   async continueTask({ jobId, prompt, model = null, effort = null, sandbox = null, conversation = null }) {
@@ -24368,90 +24549,70 @@ var CodexRuntime = class extends EventEmitter {
       `Job ${j.id} (${j.workerName}) is currently "${j.status}". Use codex_steer for running turns or codex_answer for pending questions.`
     );
     if (ACTIVE_STATUSES2.has(found.status)) throw busy(found);
+    const observed = found.turnCount ?? 1;
+    const generation = observed + 1;
     await this.ensureIpcServer();
     const client = await this.ensureClient();
-    let previousOwner = null;
-    let claimError = null;
-    const job = this.store.updateJob(found.id, (fresh) => {
-      if (ACTIVE_STATUSES2.has(fresh.status)) {
-        claimError = busy(fresh);
-        return false;
-      }
-      previousOwner = fresh.owner?.instanceId ?? null;
-      if (conversation) Object.assign(fresh, turnConversation(conversation, fresh.conversationRoots));
-      if (fresh._lastTotalUsage) {
-        fresh._usageBaseline = { ...fresh._lastTotalUsage };
-      }
-      fresh.status = "running";
-      fresh.model = model?.trim() || fresh.model;
-      fresh.effort = effort?.trim() || fresh.effort;
-      fresh.sandbox = sandbox || fresh.sandbox || "workspace-write";
-      fresh.turnCount = (fresh.turnCount || 1) + 1;
-      fresh.turnId = null;
-      fresh.error = null;
-      fresh.summary = null;
-      fresh.pendingQuestion = null;
-      fresh.completedAt = null;
-      fresh.reportDeliveredAt = null;
-      fresh.endingNoticedAt = null;
-      fresh._cancelRequested = false;
-      fresh.startedAt = nowIso2();
-      fresh.updatedAt = fresh.startedAt;
-      fresh.owner = this.owner;
-    });
-    if (claimError) throw claimError;
-    if (!job) throw new Error(`Worker/job not found: ${jobId}`);
-    const nextModel = job.model;
-    const nextSandbox = job.sandbox;
-    const nextEffort = job.effort;
-    if (previousOwner !== this.instanceId) this.loadedThreads.delete(job.threadId);
-    this.jobs.set(job.id, job);
-    this.threadToJob.set(job.threadId, job.id);
-    this._appendActivity(job, {
-      type: "continued",
-      turnNumber: job.turnCount,
-      prompt: truncateText(prompt.trim(), 4e3),
-      summary: `Turn ${job.turnCount}: ${truncateText(prompt.trim(), 120)}`
-    });
-    this._persistAndNotify(job, "started");
+    let job = null;
     try {
+      this.store.updateJob(found.id, (fresh) => {
+        if (ACTIVE_STATUSES2.has(fresh.status)) throw busy(fresh);
+        if ((fresh.turnCount ?? 1) !== observed) {
+          throw new Error(`Worker ${fresh.workerName} (${fresh.id}) ran another turn meanwhile; check its report, then resend.`);
+        }
+        if (fresh.owner?.instanceId !== this.instanceId) this.loadedThreads.delete(fresh.threadId);
+        this._retireTurn(fresh.id, fresh.turnId);
+        if (conversation) Object.assign(fresh, turnConversation(conversation, fresh.conversationRoots));
+        if (fresh._lastTotalUsage) fresh._usageBaseline = { ...fresh._lastTotalUsage };
+        fresh.status = "running";
+        fresh.model = model?.trim() || fresh.model;
+        fresh.effort = effort?.trim() || fresh.effort;
+        fresh.sandbox = sandbox || fresh.sandbox || "workspace-write";
+        fresh.turnCount = generation;
+        fresh.turnId = null;
+        fresh.error = null;
+        fresh.summary = null;
+        fresh.pendingQuestion = null;
+        fresh.completedAt = null;
+        fresh.reportDeliveredAt = null;
+        fresh.endingNoticedAt = null;
+        fresh._cancelRequested = false;
+        fresh.startedAt = nowIso2();
+        fresh.updatedAt = fresh.startedAt;
+        fresh.owner = this.owner;
+        job = fresh;
+        this.jobs.set(job.id, job);
+      });
+      if (!job) throw new Error(`Worker/job not found: ${jobId}`);
+      this.threadToJob.set(job.threadId, job.id);
+      this._appendActivity(job, {
+        type: "continued",
+        turnNumber: job.turnCount,
+        prompt: truncateText(prompt.trim(), 4e3),
+        summary: `Turn ${job.turnCount}: ${truncateText(prompt.trim(), 120)}`
+      });
+      this._persistAndNotify(job, "started", generation);
+      if (!this._canDispatch(job, generation)) return buildReportV2(job);
       if (!this.loadedThreads.has(job.threadId)) {
         const config2 = this._buildParentBridgeConfig(job.id, job.threadId, job.roundtable || null);
         await client.request("thread/resume", {
           threadId: job.threadId,
           cwd: job.cwd,
-          model: nextModel,
-          sandbox: nextSandbox,
+          model: job.model,
+          sandbox: job.sandbox,
           approvalPolicy: "never",
           ...Object.keys(config2).length ? { config: config2 } : {}
         });
+        if (!this._canDispatch(job, generation)) return buildReportV2(job);
         this.loadedThreads.add(job.threadId);
       }
-      const turnRes = await client.request("turn/start", {
-        threadId: job.threadId,
-        cwd: job.cwd,
-        model: nextModel,
-        effort: nextEffort,
-        approvalPolicy: "never",
-        input: [{ type: "text", text: prompt.trim(), text_elements: [] }]
-      });
-      if (turnRes?.turn?.id) {
-        job.turnId = turnRes.turn.id;
-        job.updatedAt = nowIso2();
-        this._persistAndNotify(job, "activity");
-      }
-      return buildReportV2(job);
+      return await this._dispatchTurn(job, generation, client, prompt.trim());
     } catch (err) {
-      job.status = "failed";
-      job.error = err?.message || "Failed to continue Codex thread.";
-      job.completedAt = nowIso2();
-      job.updatedAt = job.completedAt;
-      this._persistAndNotify(job, "done");
-      throw err;
+      return this._startupFailure(job, generation, err);
     }
   }
   async waitJob({ jobId, timeoutSec = DEFAULT_WAIT_SEC, includeDetails = false, conversation = null }) {
-    let job = this.resolveJob(jobId, conversation);
+    let job = this._settleForeign(this.resolveJob(jobId, conversation));
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
@@ -24459,7 +24620,6 @@ var CodexRuntime = class extends EventEmitter {
     const isReadyToReturn = (j) => j.status === "completed" || j.status === "failed" || j.status === "cancelled" || j.status === "needs_answer";
     if (!isReadyToReturn(job) && !this._isLocal(job)) {
       const deadline = performance3.now() + boundedTimeoutMs;
-      job = this._settleForeign(job);
       while (!isReadyToReturn(job) && performance3.now() < deadline) {
         await new Promise((r) => {
           const t = setTimeout(r, Math.min(FOREIGN_WAIT_POLL_MS, Math.max(1, deadline - performance3.now())));
@@ -24496,8 +24656,9 @@ var CodexRuntime = class extends EventEmitter {
    */
   _markDelivered(job) {
     if (!TERMINAL_STATUSES2.has(job.status) || job.reportDeliveredAt) return;
-    const { job: fresh } = this.store.markDelivered(job.id, { turnCount: job.turnCount ?? 1 });
-    job.reportDeliveredAt = fresh?.reportDeliveredAt || job.reportDeliveredAt || null;
+    const turnCount = job.turnCount ?? 1;
+    const { job: fresh } = this.store.markDelivered(job.id, { turnCount });
+    if (fresh && (fresh.turnCount ?? 1) === turnCount) job.reportDeliveredAt = fresh.reportDeliveredAt ?? null;
   }
   async steerJob({ jobId, message, conversation = null }) {
     if (typeof message !== "string" || !message.trim()) {
@@ -24518,20 +24679,24 @@ var CodexRuntime = class extends EventEmitter {
         `Worker ${job.workerName} is not in an active steerable turn (status: ${job.status}). Use codex_continue to start a new turn.`
       );
     }
+    const generation = job.turnCount;
     const client = await this.ensureClient();
+    if (!this._canDispatch(job, generation)) throw new Error(`Worker ${job.id} is no longer steerable.`);
     await client.request("turn/steer", {
       threadId: job.threadId,
       expectedTurnId: job.turnId,
       input: [{ type: "text", text: message.trim(), text_elements: [] }]
     });
-    if (!Array.isArray(job.steers)) job.steers = [];
-    job.steers.push({ ts: nowIso2(), message: message.trim() });
-    this._appendActivity(job, {
-      type: "steer",
-      summary: `Steered mid-turn: ${truncateText(message.trim(), 120)}`
-    });
-    job.updatedAt = nowIso2();
-    this._persistAndNotify(job, "activity");
+    if (this._canDispatch(job, generation)) {
+      if (!Array.isArray(job.steers)) job.steers = [];
+      job.steers.push({ ts: nowIso2(), message: message.trim() });
+      this._appendActivity(job, {
+        type: "steer",
+        summary: `Steered mid-turn: ${truncateText(message.trim(), 120)}`
+      });
+      job.updatedAt = nowIso2();
+      this._persistAndNotify(job, "activity", generation);
+    }
     return {
       ok: true,
       jobId: job.id,
@@ -24579,7 +24744,11 @@ var CodexRuntime = class extends EventEmitter {
       summary: `Parent answered (${answered.id}): ${truncateText(answered.answer, 120)}`
     });
     job.updatedAt = nowIso2();
-    this._persistAndNotify(job, "activity");
+    if (!this._persistAndNotify(job, "activity")) {
+      const err = new Error(`Worker ${job.id} is no longer waiting for this answer.`);
+      resolver.reject(err);
+      throw err;
+    }
     resolver.resolve(answered.answer);
     return {
       ok: true,
@@ -24611,7 +24780,7 @@ var CodexRuntime = class extends EventEmitter {
     });
     if (mode === "adversarial" || focus && focus.trim()) {
       const prompt = buildAdversarialReviewPrompt(targetInfo, focus);
-      const report = await this.startTask({
+      return this.startTask({
         prompt,
         conversation,
         cwd: targetInfo.repoRoot,
@@ -24621,91 +24790,30 @@ var CodexRuntime = class extends EventEmitter {
         sandbox: "read-only",
         name: name || "Reviewer",
         enableAskParent: false
-      });
-      const job2 = this.jobs.get(report.jobId);
-      if (job2) {
-        job2.kind = "adversarial-review";
-        this._persistAndNotify(job2, "activity");
-      } else {
-        this.store.updateJob(report.jobId, (j) => {
-          j.kind = "adversarial-review";
-        });
-      }
-      return buildReportV2(job2 || report);
+      }, "adversarial-review");
     }
-    const jobId = `rev_${Date.now().toString(36)}_${crypto4.randomBytes(3).toString("hex")}`;
-    const workerName = this._allocateName(name || "Reviewer");
-    const client = await this.ensureClient();
-    const job = {
-      id: jobId,
-      workerName,
-      owner: this.owner,
-      ...turnConversation(conversation),
+    return this._startNewJob({
+      name: name || "Reviewer",
       kind: "review",
-      status: "queued",
-      role: "review",
-      model: profile.model,
-      effort: profile.effort,
-      sandbox: "read-only",
+      conversation,
+      profile,
       cwd: targetInfo.repoRoot,
       prompt: `Native read-only Codex review (${targetInfo.scope}${targetInfo.base ? ` vs ${targetInfo.base}` : ""})`,
-      threadId: null,
-      turnId: null,
-      turnCount: 1,
-      summary: null,
-      error: null,
-      pendingQuestion: null,
-      answeredQuestions: [],
-      steers: [],
-      commandsRan: [],
-      touchedFiles: [],
-      usage: null,
-      activity: [],
-      startedAt: nowIso2(),
-      updatedAt: nowIso2(),
-      completedAt: null,
-      reportDeliveredAt: null,
-      endingNoticedAt: null
-    };
-    this.jobs.set(job.id, job);
-    this._persistAndNotify(job, "created");
-    try {
-      const threadRes = await client.request("thread/start", {
-        cwd: targetInfo.repoRoot,
-        model: profile.model,
-        sandbox: "read-only",
-        approvalPolicy: "never"
-      });
-      const threadId = threadRes?.thread?.id;
-      if (!threadId) throw new Error("codex thread/start returned no thread ID for review.");
-      job.threadId = threadId;
-      job.status = "running";
-      job.updatedAt = nowIso2();
-      this.loadedThreads.add(threadId);
-      this.threadToJob.set(threadId, job.id);
-      this._appendActivity(job, {
-        type: "started",
-        summary: `Started read-only review (${targetInfo.scope})`
-      });
-      this._persistAndNotify(job, "started");
-      const revRes = await client.request("review/start", {
-        threadId,
-        target: targetInfo.codexTarget
-      });
-      if (revRes?.turn?.id) {
-        job.turnId = revRes.turn.id;
-        job.updatedAt = nowIso2();
-        this._persistAndNotify(job, "activity");
+      review: targetInfo
+    });
+  }
+  _interruptTurn(job, client, turnId) {
+    if (this.interrupts.has(job)) return this.interrupts.get(job);
+    const interrupt = (async () => {
+      try {
+        await client.request("turn/interrupt", { threadId: job.threadId, turnId }, { timeoutMs: 8e3 });
+        return true;
+      } catch {
+        return false;
       }
-      return buildReportV2(job);
-    } catch (err) {
-      job.status = "failed";
-      job.error = err?.message || "Failed to start Codex review.";
-      job.completedAt = nowIso2();
-      job.updatedAt = job.completedAt;
-      this._persistAndNotify(job, "done");
-      throw err;
-    }
+    })();
+    this.interrupts.set(job, interrupt);
+    return interrupt;
   }
   async cancelJob({ jobId, conversation = null }) {
     const job = this.resolveJob(jobId, conversation);
@@ -24722,33 +24830,31 @@ var CodexRuntime = class extends EventEmitter {
       };
     }
     if (!this._isLocal(job)) {
-      if (this.instances.isAlive(job.owner)) this._assertDrivable(job, "Cancel");
-      const swept = this._interruptOrphan(job.id) || job;
+      if (this._hasDriver(job)) this._assertDrivable(job, "Cancel");
+      const swept = this._interruptOrphan(job.id);
+      if (!swept || !TERMINAL_STATUSES2.has(swept.status)) {
+        if (swept) this._assertDrivable(swept, "Cancel");
+        throw new Error(`Worker ${job.id} changed while cancelling; check its current status.`);
+      }
       return { ok: true, alreadyTerminal: true, jobId: swept.id, worker: swept.workerName, status: swept.status };
     }
+    const generation = job.turnCount;
     job._cancelRequested = true;
     this._rejectPendingQuestion(job.id, new Error("Job cancelled by parent."));
     job.pendingQuestion = null;
-    let interruptSent = false;
-    if (this.client && !this.client.closed && job.threadId && job.turnId) {
-      try {
-        await this.client.request(
-          "turn/interrupt",
-          { threadId: job.threadId, turnId: job.turnId },
-          { timeoutMs: 8e3 }
-        );
-        interruptSent = true;
-      } catch {
+    const interruptSent = this.client && !this.client.closed && job.threadId && job.turnId ? await this._interruptTurn(job, this.client, job.turnId) : false;
+    if (ACTIVE_STATUSES2.has(job.status)) {
+      job.status = "cancelled";
+      job.completedAt = nowIso2();
+      job.updatedAt = job.completedAt;
+      this._appendActivity(job, {
+        type: "cancelled",
+        summary: interruptSent ? "Cancelled (turn/interrupt confirmed)" : "Cancelled"
+      });
+      if (!this._persistAndNotify(job, "done", generation)) {
+        throw new Error(`Worker ${job.id} changed while cancelling; check its current status.`);
       }
     }
-    job.status = "cancelled";
-    job.completedAt = nowIso2();
-    job.updatedAt = job.completedAt;
-    this._appendActivity(job, {
-      type: "cancelled",
-      summary: interruptSent ? "Cancelled (turn/interrupt confirmed)" : "Cancelled"
-    });
-    this._persistAndNotify(job, "done");
     return {
       ok: true,
       jobId: job.id,
@@ -24831,6 +24937,7 @@ var CodexRuntime = class extends EventEmitter {
     };
   }
   async shutdown() {
+    if (this._flushTimer) clearTimeout(this._flushTimer);
     for (const jobId of [...this.pendingQuestionResolvers.keys()]) {
       this._rejectPendingQuestion(jobId, new Error("Server shutting down."));
     }
@@ -24857,30 +24964,43 @@ var CodexRuntime = class extends EventEmitter {
 import path8 from "node:path";
 var MAX_ENTRIES = 40;
 var MAX_DEPTH = 3;
-var IDENTIFIER = /^[A-Za-z0-9._:/@+#=-]{1,160}$/;
 var SENSITIVE_KEY = /token|secret|passw|cookie|auth|credential|api[-_]?key|private|signature/i;
+var OMITTED_KEY = /(?:^|[./])(?:arguments|prompt|input|text|content|messages|last[_-]?user[_-]?input)$/i;
+var VALID_HOOK_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+var SIGNATURE_FIELDS = ["hookEventName", "conversationId", "rootConversationId"];
+var HOOK_IDS = /* @__PURE__ */ new Set([...SIGNATURE_FIELDS, "parentConversationId"]);
+var HOOK_FIELDS = /* @__PURE__ */ new Set(["modelName", "cwd", "workspacePaths", "transcriptPath", "artifactDirectoryPath"]);
+var HOST_FIELDS = /* @__PURE__ */ new Set(["theme", "displayMode", "availableDisplayModes", "locale", "timeZone", "platform"]);
 function diagnosticsPath(dataDir) {
   return path8.join(path8.resolve(dataDir), "diagnostics", "host-metadata.json");
 }
-function describe(value, depth = 0, key = "") {
+function allowString(source, keys, value) {
+  if (keys.length === 0) return source === "sessionId" || source === "toolName";
+  if (keys.length === 1) {
+    const [key] = keys;
+    if (source === "hook") return HOOK_IDS.has(key) ? VALID_HOOK_ID.test(value) : HOOK_FIELDS.has(key);
+    if (source === "_meta") return key.startsWith("antigravity.google/") || key.startsWith("com.google.antigravity/");
+    if (source === "clientInfo") return key === "name" || key === "version";
+    if (source === "hostContext") return HOST_FIELDS.has(key);
+  }
+  return source === "hostContext" && keys.length === 3 && keys[0] === "toolInfo" && keys[1] === "tool" && keys[2] === "name";
+}
+function describe(value, source = "hook", keys = [], depth = 0) {
+  const key = keys.at(-1) || "";
+  if (OMITTED_KEY.test(key)) return "<omitted>";
   if (value === null || value === void 0) return value ?? null;
   if (key && SENSITIVE_KEY.test(key) && typeof value !== "boolean") {
     return `<redacted ${typeof value === "string" ? `${value.length} chars` : typeof value}>`;
   }
-  if (typeof value === "string") return IDENTIFIER.test(value) ? value : `<text ${value.length} chars>`;
+  if (typeof value === "string") return allowString(source, keys, value) ? value : `<text ${value.length} chars>`;
   if (typeof value === "number" || typeof value === "boolean") return value;
   if (Array.isArray(value)) {
     if (depth >= MAX_DEPTH) return `<array ${value.length}>`;
-    return value.slice(0, 5).map((v) => describe(v, depth + 1, key));
+    return value.slice(0, 5).map((item) => describe(item, source, keys, depth + 1));
   }
   if (typeof value === "object") {
     if (depth >= MAX_DEPTH) return `<object keys: ${Object.keys(value).slice(0, 20).join(", ")}>`;
-    const out = {};
-    for (const [k, v] of Object.entries(value).slice(0, 40)) {
-      if (typeof v === "function") continue;
-      out[k] = describe(v, depth + 1, k);
-    }
-    return out;
+    return Object.fromEntries(Object.entries(value).slice(0, 40).filter(([, item]) => typeof item !== "function").map(([field, item]) => [field, describe(item, source, [...keys, field], depth + 1)]));
   }
   return `<${typeof value}>`;
 }
@@ -24897,7 +25017,7 @@ function recordHostDiagnostic(dataDir, section, signature, entry) {
       data[section] = list.slice(0, MAX_ENTRIES);
       data.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
       atomicWriteJson(file, data);
-    }, { waitMs: 100 });
+    }, { waitMs: 100, onTimeout: "skip" });
   } catch {
   }
 }
@@ -24905,8 +25025,8 @@ function describeToolExtra(extra) {
   const e = extra && typeof extra === "object" ? extra : {};
   return {
     extraKeys: Object.keys(e).sort(),
-    meta: describe(e._meta ?? null),
-    sessionId: describe(e.sessionId ?? null, 0, "sessionId"),
+    meta: describe(e._meta ?? null, "_meta"),
+    sessionId: describe(e.sessionId ?? null, "sessionId"),
     // Header names only: an HTTP transport could carry credentials in the values.
     requestHeaderNames: e.requestInfo?.headers ? Object.keys(e.requestInfo.headers).sort() : null,
     hasAuthInfo: Boolean(e.authInfo)
@@ -24967,8 +25087,8 @@ function toolErr(err) {
 function instrumentHostDiagnostics(server, dataDir) {
   server.server.oninitialized = () => {
     try {
-      const client = describe(server.server.getClientVersion?.() ?? null);
-      const capabilities = describe(server.server.getClientCapabilities?.() ?? null);
+      const client = describe(server.server.getClientVersion?.() ?? null, "clientInfo");
+      const capabilities = describe(server.server.getClientCapabilities?.() ?? null, "capabilities");
       recordHostDiagnostic(dataDir, "clients", JSON.stringify([client, process7.pid]), {
         pid: process7.pid,
         clientInfo: client,
@@ -24982,12 +25102,13 @@ function instrumentHostDiagnostics(server, dataDir) {
   server.registerTool = (name, config2, callback) => register(name, config2, (...args) => {
     try {
       const info = describeToolExtra(args[args.length - 1]);
-      const signature = `${name}|${info.extraKeys.join(",")}|${JSON.stringify(info.meta)}`;
-      const shape = `${name}|${info.extraKeys.join(",")}|${Object.keys(info.meta || {}).sort().join(",")}`;
+      const tool = describe(name, "toolName");
+      const signature = `${tool}|${info.extraKeys.join(",")}|${JSON.stringify(info.meta)}`;
+      const shape = `${tool}|${info.extraKeys.join(",")}|${Object.keys(info.meta || {}).sort().join(",")}`;
       const count = seen.get(shape) || 0;
       if (count < 3) {
         seen.set(shape, count + 1);
-        recordHostDiagnostic(dataDir, "toolCalls", signature, { pid: process7.pid, tool: name, ...info });
+        recordHostDiagnostic(dataDir, "toolCalls", signature, { pid: process7.pid, tool, ...info });
       }
     } catch {
     }
@@ -25500,7 +25621,7 @@ function createAntiFugatoServer(options = {}) {
     async (args) => {
       try {
         const ctx = args?.context || {};
-        const context = describe(ctx);
+        const context = describe(ctx, "hostContext");
         recordHostDiagnostic(runtime.dataDir, "hostContexts", JSON.stringify(context), {
           pid: process7.pid,
           keys: Object.keys(ctx).sort(),

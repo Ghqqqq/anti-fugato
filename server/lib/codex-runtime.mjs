@@ -22,7 +22,7 @@ import {
 import { BUILTIN_ROLES, resolveDispatchProfile } from "./roles.mjs";
 import { buildMemberSystemInstructions } from "./roundtable-personas.mjs";
 import { InstanceRegistry } from "./instances.mjs";
-import { StateStore, summarizeJobForIndex } from "./state-store.mjs";
+import { LockBusyError, StateStore, summarizeJobForIndex } from "./state-store.mjs";
 
 const BUNDLED_BRIDGE_SCRIPT = fileURLToPath(new URL("./parent-bridge-mcp.mjs", import.meta.url));
 const DEV_BRIDGE_SCRIPT = fileURLToPath(new URL("../parent-bridge-mcp.mjs", import.meta.url));
@@ -36,6 +36,8 @@ const QUESTION_TIMEOUT_MS = 900_000;
 const ACTIVE_STATUSES = new Set(["running", "queued", "needs_answer"]);
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
 const ORPHAN_SWEEP_MS = 10_000;
+const RECONCILE_INDEX_MS = 60_000;
+const MAX_RETIRED_TURNS = 16;
 const FOREIGN_WAIT_POLL_MS = 1_000;
 
 function countDiffLines(diffText) {
@@ -102,6 +104,8 @@ export class CodexRuntime extends EventEmitter {
 
     this.store = new StateStore(this.dataDir);
     this.forum = new ForumStore(this.dataDir);
+    this.store.reconcileIndex();
+    this._lastReconcileAt = Date.now();
     const existingNames = this.store.listIndex().map(j => j.workerName).filter(Boolean);
     this.nameAllocator = new WorkerNameAllocator(existingNames);
 
@@ -118,6 +122,9 @@ export class CodexRuntime extends EventEmitter {
     this.jobs = new Map();
     /** @type {Map<string, string>} threadId -> active jobId */
     this.threadToJob = new Map();
+    this.retiredTurns = new Map();
+    this.pendingStarts = new Map();
+    this.interrupts = new WeakMap();
     /** @type {Map<string, { resolve: Function, reject: Function, question: any, timer: any }>} */
     this.pendingQuestionResolvers = new Map();
 
@@ -275,7 +282,10 @@ export class CodexRuntime extends EventEmitter {
       options: questionObj.options,
       summary: `Asked parent (${questionId}): ${truncateText(questionObj.question, 120)}`
     });
-    this._persistAndNotify(job, "needs_answer");
+    if (!this._persistAndNotify(job, "needs_answer")) {
+      socket.end(`${JSON.stringify({ ok: false, error: "Worker turn is no longer available." })}\n`);
+      return;
+    }
 
     const timer = setTimeout(() => {
       const entry = this.pendingQuestionResolvers.get(job.id);
@@ -332,13 +342,13 @@ export class CodexRuntime extends EventEmitter {
   _resolveActiveJobForBridge(jobId, threadId) {
     if (jobId) {
       const byId = this.jobs.get(jobId);
-      if (byId && (byId.status === "running" || byId.status === "queued")) return byId;
+      if (byId && !byId._cancelRequested && (byId.status === "running" || byId.status === "queued")) return byId;
     }
     if (threadId) {
       const mapped = this.threadToJob.get(threadId);
       if (mapped) {
         const byThread = this.jobs.get(mapped);
-        if (byThread && (byThread.status === "running" || byThread.status === "queued")) return byThread;
+        if (byThread && !byThread._cancelRequested && (byThread.status === "running" || byThread.status === "queued")) return byThread;
       }
     }
     return null;
@@ -380,7 +390,7 @@ export class CodexRuntime extends EventEmitter {
     for (const job of this.jobs.values()) {
       if (job.status === "running" || job.status === "queued" || job.status === "needs_answer") {
         this._rejectPendingQuestion(job.id, err);
-        job.status = "failed";
+        job.status = job._cancelRequested ? "cancelled" : "failed";
         job.pendingQuestion = null;
         job.error = err?.message || "Codex app-server disconnected unexpectedly.";
         job.completedAt = nowIso();
@@ -462,10 +472,22 @@ export class CodexRuntime extends EventEmitter {
     const now = Date.now();
     if (!force && now - this._lastSweepAt < ORPHAN_SWEEP_MS) return;
     this._lastSweepAt = now;
+    this._flushUnsaved();
+    if (now - this._lastReconcileAt >= RECONCILE_INDEX_MS) {
+      this.store.reconcileIndex();
+      this._lastReconcileAt = now;
+    }
     for (const summary of this.store.listIndex()) {
-      if (!ACTIVE_STATUSES.has(summary.status) || this.instances.isAlive(summary.owner)) continue;
+      if (!ACTIVE_STATUSES.has(summary.status) || this._hasDriver(summary)) continue;
       this._interruptOrphan(summary.id);
     }
+  }
+
+  _hasDriver(job) {
+    if (job.owner?.instanceId !== this.instanceId) return this.instances.isAlive(job.owner);
+    const local = this.jobs.get(job.id);
+    return this._isLocal(local) && (ACTIVE_STATUSES.has(local.status) || Boolean(local._unsaved)) &&
+      (local.turnCount ?? 1) === (job.turnCount ?? 1);
   }
 
   /**
@@ -474,20 +496,26 @@ export class CodexRuntime extends EventEmitter {
    */
   _interruptOrphan(jobId) {
     return this.store.updateJob(jobId, full => {
-      if (!ACTIVE_STATUSES.has(full.status) || this.instances.isAlive(full.owner)) return false;
+      if (TERMINAL_STATUSES.has(full.status)) {
+        return this.store.listIndex().some(entry => entry.id === jobId && ACTIVE_STATUSES.has(entry.status));
+      }
+      if (!ACTIVE_STATUSES.has(full.status) || this._hasDriver(full)) return false;
       full.status = "cancelled";
       full.pendingQuestion = null;
-      full.error = full.error || "The Anti-Fugato server process running this worker exited before it finished.";
+      const stranded = full.owner?.instanceId === this.instanceId;
+      full.error ||= stranded
+        ? "The Anti-Fugato server lost the active turn for this worker."
+        : "The Anti-Fugato server process running this worker exited before it finished.";
       full.completedAt = full.completedAt || nowIso();
       full.updatedAt = nowIso();
-      this._appendActivity(full, { type: "cancelled", summary: "Interrupted: its server process exited" });
+      this._appendActivity(full, { type: "cancelled", summary: stranded ? "Interrupted: lost active turn" : "Interrupted: its server process exited" });
     });
   }
 
   /** The job as it is now, after interrupting it if its owner is gone. */
   _settleForeign(job) {
     if (!job || this._isLocal(job) || !ACTIVE_STATUSES.has(job.status)) return job;
-    if (this.instances.isAlive(job.owner)) return job;
+    if (this._hasDriver(job)) return job;
     return this._interruptOrphan(job.id) || job;
   }
 
@@ -514,7 +542,7 @@ export class CodexRuntime extends EventEmitter {
   /** Refuse live actions on a job another process drives; interrupt it if that process is gone. */
   _assertDrivable(job, action) {
     if (this._isLocal(job) || !ACTIVE_STATUSES.has(job.status)) return;
-    if (this.instances.isAlive(job.owner)) {
+    if (this._hasDriver(job)) {
       throw new Error(
         `Worker ${job.workerName} (${job.id}) is running in another Anti-Fugato server process ` +
           `(another Antigravity window or the agy CLI, pid ${job.owner?.pid ?? "unknown"}). ${action} it from there.`
@@ -533,10 +561,78 @@ export class CodexRuntime extends EventEmitter {
     return this.nameAllocator.allocate(requested);
   }
 
-  _persistAndNotify(job, eventType = "activity") {
-    this.store.saveJob(job);
+  _dropLocal(job) {
+    if (this.jobs.get(job.id) !== job) return;
+    this._retireTurn(job.id, job.turnId);
+    this.jobs.delete(job.id);
+    this._rejectPendingQuestion(job.id, new Error("Worker turn is no longer available."));
+  }
+
+  _ownsActiveTurn(fresh, generation) {
+    return fresh?.owner?.instanceId === this.instanceId &&
+      (fresh.turnCount ?? 1) === generation && ACTIVE_STATUSES.has(fresh.status);
+  }
+
+  _canDispatch(job, generation) {
+    if (job._cancelRequested || !ACTIVE_STATUSES.has(job.status)) return false;
+    const fresh = this.store.loadJob(job.id);
+    if (this._isLocal(job) && job.turnCount === generation &&
+        this._ownsActiveTurn(fresh, generation) && !fresh._cancelRequested) return true;
+    this._dropLocal(job);
+    throw new Error(`Worker ${job.id} no longer owns turn ${generation}; check its current status.`);
+  }
+
+  _persistAndNotify(job, eventType = "activity", generation = job.turnCount ?? 1) {
+    let saved = false;
+    if (this._isLocal(job) && (job.turnCount ?? 1) === generation) {
+      delete job._unsaved;
+      try {
+        saved = Boolean(this.store.saveJobIf(job, fresh => !fresh || this._ownsActiveTurn(fresh, generation), { onBusy: "throw" }));
+      } catch (err) {
+        if (!(err instanceof LockBusyError)) throw err;
+        // The state lock stayed busy: this process still drives the turn, so keep it
+        // and write it shortly instead of giving the worker up.
+        job._unsaved = true;
+        this._scheduleFlush();
+        saved = true;
+      }
+    }
+    if (!saved) {
+      this._dropLocal(job);
+      return false;
+    }
+    if (TERMINAL_STATUSES.has(job.status)) this._retireTurn(job.id, job.turnId);
     this.emit(`job:${job.id}`, { type: eventType, job });
     this.emit("change", { type: eventType, jobId: job.id, status: job.status });
+    return true;
+  }
+
+  /** Retry writes that a busy state lock deferred (see _persistAndNotify). */
+  _flushUnsaved() {
+    for (const job of [...this.jobs.values()]) {
+      if (job._unsaved && this._isLocal(job)) this._persistAndNotify(job, "activity", job.turnCount ?? 1);
+    }
+  }
+
+  _scheduleFlush() {
+    if (this._flushTimer) return;
+    this._flushTimer = setTimeout(() => {
+      this._flushTimer = null;
+      try {
+        this._flushUnsaved();
+      } catch {
+        // retried on the next sweep
+      }
+    }, 500);
+    this._flushTimer.unref?.();
+  }
+
+  _retireTurn(jobId, turnId) {
+    if (!turnId) return;
+    const ids = this.retiredTurns.get(jobId) ?? new Set();
+    ids.add(turnId);
+    if (ids.size > MAX_RETIRED_TURNS) ids.delete(ids.values().next().value);
+    this.retiredTurns.set(jobId, ids);
   }
 
   _handleCodexNotification(msg) {
@@ -547,6 +643,14 @@ export class CodexRuntime extends EventEmitter {
 
     const jobId = this.threadToJob.get(threadId);
     if (!jobId) return;
+    const turnId = params.turnId || params.turn?.id || params.item?.turnId || params.item?.turn?.id;
+    if (turnId && this.retiredTurns.get(jobId)?.has(turnId)) return;
+    const starting = this.pendingStarts.get(threadId);
+    if (turnId && starting?.job._cancelRequested && !starting.job.turnId) {
+      this._retireTurn(jobId, turnId);
+      void this._interruptTurn(starting.job, starting.client, turnId);
+      return;
+    }
     const job = this.jobs.get(jobId);
     if (!job) return;
     // A turn that already ended here (cancelled, or the thread continued by another
@@ -555,12 +659,12 @@ export class CodexRuntime extends EventEmitter {
 
     // Ignore notifications for unrelated child threads if any
     if (job.threadId && threadId !== job.threadId) return;
+    if (turnId && job.turnId && turnId !== job.turnId) return;
+    if (!job.turnId && starting && starting.job !== job) return;
+    if (turnId && !job.turnId && (method.startsWith("turn/") || method.startsWith("item/"))) job.turnId = turnId;
 
     switch (method) {
       case "turn/started": {
-        if (params.turn?.id) {
-          job.turnId = params.turn.id;
-        }
         job.updatedAt = nowIso();
         this._appendActivity(job, {
           type: "turn",
@@ -839,7 +943,7 @@ export class CodexRuntime extends EventEmitter {
     enableAskParent = true,
     roundtableRoomId = null,
     roundtableMember = null
-  }) {
+  }, kind = "task") {
     if (typeof prompt !== "string" || !prompt.trim()) {
       throw new Error("`prompt` must be a non-empty string.");
     }
@@ -872,28 +976,37 @@ export class CodexRuntime extends EventEmitter {
     }
 
     const profile = resolveDispatchProfile({ role: effectiveRole, model, effort: effectiveEffort, sandbox });
-    const jobId = `job_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
-    const workerName = this._allocateName(effectiveName);
+    return this._startNewJob({
+      name: effectiveName,
+      kind: roundtableBinding ? "roundtable" : kind,
+      roundtable: roundtableBinding,
+      conversation,
+      profile,
+      cwd: resolvedCwd,
+      prompt: prompt.trim(),
+      enableAskParent,
+      developerInstructions: [WORKER_DEVELOPER_INSTRUCTIONS, memberInstructions, developerInstructions].filter(Boolean).join("\n\n")
+    });
+  }
 
-    if (enableAskParent || roundtableBinding) {
-      await this.ensureIpcServer();
-    }
-    const client = await this.ensureClient();
+  async _startNewJob({ name, kind, roundtable = null, conversation, profile, cwd, prompt, enableAskParent, developerInstructions, review }) {
+    const jobId = `${review ? "rev" : "job"}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
+    const workerName = this._allocateName(name);
 
     const job = {
       id: jobId,
       workerName,
       owner: this.owner,
       ...turnConversation(conversation),
-      kind: roundtableBinding ? "roundtable" : "task",
-      roundtable: roundtableBinding,
+      kind,
+      roundtable,
       status: "queued",
       role: profile.role,
       model: profile.model,
       effort: profile.effort,
       sandbox: profile.sandbox,
-      cwd: resolvedCwd,
-      prompt: prompt.trim(),
+      cwd,
+      prompt,
       threadId: null,
       turnId: null,
       turnCount: 1,
@@ -912,29 +1025,30 @@ export class CodexRuntime extends EventEmitter {
       reportDeliveredAt: null,
       endingNoticedAt: null
     };
-    this.jobs.set(job.id, job);
-    if (roundtableBinding) {
-      this.forum.linkMemberJob(roundtableBinding.roomId, roundtableBinding.memberName, job.id);
-    }
-    this._persistAndNotify(job, "created");
-
-    const devParts = [WORKER_DEVELOPER_INSTRUCTIONS, memberInstructions, developerInstructions].filter(Boolean);
-    const devInstructions = devParts.join("\n\n");
-
-    const config =
-      enableAskParent || roundtableBinding
-        ? this._buildParentBridgeConfig(job.id, null, roundtableBinding)
-        : undefined;
-
+    const generation = job.turnCount;
     try {
+      this.jobs.set(job.id, job);
+      if (roundtable) this.forum.linkMemberJob(roundtable.roomId, roundtable.memberName, job.id);
+      this._persistAndNotify(job, "created", generation);
+      if (!this._canDispatch(job, generation)) return buildReportV2(job);
+
+      let config;
+      if (enableAskParent || roundtable) {
+        await this.ensureIpcServer();
+        if (!this._canDispatch(job, generation)) return buildReportV2(job);
+        config = this._buildParentBridgeConfig(job.id, null, roundtable);
+      }
+      const client = await this.ensureClient();
+      if (!this._canDispatch(job, generation)) return buildReportV2(job);
       const threadRes = await client.request("thread/start", {
-        cwd: resolvedCwd,
+        cwd,
         model: profile.model,
         sandbox: profile.sandbox,
         approvalPolicy: "never",
-        developerInstructions: devInstructions,
+        ...(developerInstructions ? { developerInstructions } : {}),
         ...(config && Object.keys(config).length ? { config } : {})
       });
+      if (!this._canDispatch(job, generation)) return buildReportV2(job);
 
       const threadId = threadRes?.thread?.id;
       if (!threadId) {
@@ -948,33 +1062,65 @@ export class CodexRuntime extends EventEmitter {
       this.threadToJob.set(threadId, job.id);
       this._appendActivity(job, {
         type: "started",
-        summary: `Started ${workerName} (${profile.model}/${profile.effort}, ${profile.sandbox})`
+        summary: review ? `Started read-only review (${review.scope})` : `Started ${workerName} (${profile.model}/${profile.effort}, ${profile.sandbox})`
       });
-      this._persistAndNotify(job, "started");
-
-      const turnRes = await client.request("turn/start", {
-        threadId,
-        cwd: resolvedCwd,
-        model: profile.model,
-        effort: profile.effort,
-        approvalPolicy: "never",
-        input: [{ type: "text", text: prompt.trim(), text_elements: [] }]
-      });
-
-      if (turnRes?.turn?.id) {
-        job.turnId = turnRes.turn.id;
-        job.updatedAt = nowIso();
-        this._persistAndNotify(job, "activity");
-      }
-
-      return buildReportV2(job);
+      this._persistAndNotify(job, "started", generation);
+      return await this._dispatchTurn(job, generation, client, prompt, review?.codexTarget);
     } catch (err) {
+      return this._startupFailure(job, generation, err);
+    }
+  }
+
+  _startupFailure(job, generation, err) {
+    if (job?._cancelRequested) return buildReportV2(job);
+    if (this._isLocal(job) && job.turnCount === generation && ACTIVE_STATUSES.has(job.status)) {
+      this._rejectPendingQuestion(job.id, err);
+      job.pendingQuestion = null;
       job.status = "failed";
-      job.error = err?.message || "Failed to start Codex task.";
+      job.error = err?.message || "Failed to start Codex turn.";
       job.completedAt = nowIso();
       job.updatedAt = job.completedAt;
-      this._persistAndNotify(job, "done");
-      throw err;
+      this._persistAndNotify(job, "done", generation);
+    }
+    throw err;
+  }
+
+  async _dispatchTurn(job, generation, client, prompt, target = null) {
+    const { threadId } = job;
+    const previous = this.pendingStarts.get(threadId);
+    if (previous && !previous.job.turnId) await previous.request.catch(() => {});
+    if (!this._canDispatch(job, generation)) return buildReportV2(job);
+
+    const request = target
+      ? client.request("review/start", { threadId, target })
+      : client.request("turn/start", {
+          threadId,
+          cwd: job.cwd,
+          model: job.model,
+          effort: job.effort,
+          approvalPolicy: "never",
+          input: [{ type: "text", text: prompt, text_elements: [] }]
+        });
+    const starting = { request, job, client };
+    this.pendingStarts.set(threadId, starting);
+    try {
+      const result = await request;
+      const turnId = result?.turn?.id;
+      if (job._cancelRequested && turnId && !job.turnId) {
+        this._retireTurn(job.id, turnId);
+        await this._interruptTurn(job, client, turnId);
+      }
+      if (!this._canDispatch(job, generation)) return buildReportV2(job);
+      if (turnId && !job.turnId) {
+        job.turnId = turnId;
+        job.updatedAt = nowIso();
+        if (!this._persistAndNotify(job, "activity", generation)) {
+          throw new Error(`Could not record turn ${generation} for worker ${job.id}.`);
+        }
+      }
+      return buildReportV2(job);
+    } finally {
+      if (this.pendingStarts.get(threadId) === starting) this.pendingStarts.delete(threadId);
     }
   }
 
@@ -994,104 +1140,77 @@ export class CodexRuntime extends EventEmitter {
         `Job ${j.id} (${j.workerName}) is currently "${j.status}". Use codex_steer for running turns or codex_answer for pending questions.`
       );
     if (ACTIVE_STATUSES.has(found.status)) throw busy(found);
+    const observed = found.turnCount ?? 1;
+    const generation = observed + 1;
 
     await this.ensureIpcServer();
     const client = await this.ensureClient();
 
     // Claim the thread atomically against its current file: another call here, or
     // another process, may have continued it while we were starting the client.
-    let previousOwner = null;
-    let claimError = null;
-    const job = this.store.updateJob(found.id, fresh => {
-      if (ACTIVE_STATUSES.has(fresh.status)) {
-        claimError = busy(fresh);
-        return false;
-      }
-      previousOwner = fresh.owner?.instanceId ?? null;
-      if (conversation) Object.assign(fresh, turnConversation(conversation, fresh.conversationRoots));
-      // Snapshot previous cumulative token usage as baseline for this new turn
-      if (fresh._lastTotalUsage) {
-        fresh._usageBaseline = { ...fresh._lastTotalUsage };
-      }
-      fresh.status = "running";
-      fresh.model = model?.trim() || fresh.model;
-      fresh.effort = effort?.trim() || fresh.effort;
-      fresh.sandbox = sandbox || fresh.sandbox || "workspace-write";
-      fresh.turnCount = (fresh.turnCount || 1) + 1;
-      fresh.turnId = null;
-      fresh.error = null;
-      fresh.summary = null;
-      fresh.pendingQuestion = null;
-      fresh.completedAt = null;
-      fresh.reportDeliveredAt = null;
-      fresh.endingNoticedAt = null;
-      fresh._cancelRequested = false;
-      fresh.startedAt = nowIso();
-      fresh.updatedAt = fresh.startedAt;
-      // This process now drives the thread, whoever ran the previous turn.
-      fresh.owner = this.owner;
-    });
-    if (claimError) throw claimError;
-    if (!job) throw new Error(`Worker/job not found: ${jobId}`);
-    const nextModel = job.model;
-    const nextSandbox = job.sandbox;
-    const nextEffort = job.effort;
-    // If another process ran the thread since this one last did, our app-server's copy
-    // of the thread is behind: resume it from Codex's saved rollout.
-    if (previousOwner !== this.instanceId) this.loadedThreads.delete(job.threadId);
-    this.jobs.set(job.id, job);
-    this.threadToJob.set(job.threadId, job.id);
-
-    this._appendActivity(job, {
-      type: "continued",
-      turnNumber: job.turnCount,
-      prompt: truncateText(prompt.trim(), 4000),
-      summary: `Turn ${job.turnCount}: ${truncateText(prompt.trim(), 120)}`
-    });
-    this._persistAndNotify(job, "started");
-
+    let job = null;
     try {
+      this.store.updateJob(found.id, fresh => {
+        if (ACTIVE_STATUSES.has(fresh.status)) throw busy(fresh);
+        if ((fresh.turnCount ?? 1) !== observed) {
+          throw new Error(`Worker ${fresh.workerName} (${fresh.id}) ran another turn meanwhile; check its report, then resend.`);
+        }
+        if (fresh.owner?.instanceId !== this.instanceId) this.loadedThreads.delete(fresh.threadId);
+        this._retireTurn(fresh.id, fresh.turnId);
+        if (conversation) Object.assign(fresh, turnConversation(conversation, fresh.conversationRoots));
+        if (fresh._lastTotalUsage) fresh._usageBaseline = { ...fresh._lastTotalUsage };
+        fresh.status = "running";
+        fresh.model = model?.trim() || fresh.model;
+        fresh.effort = effort?.trim() || fresh.effort;
+        fresh.sandbox = sandbox || fresh.sandbox || "workspace-write";
+        fresh.turnCount = generation;
+        fresh.turnId = null;
+        fresh.error = null;
+        fresh.summary = null;
+        fresh.pendingQuestion = null;
+        fresh.completedAt = null;
+        fresh.reportDeliveredAt = null;
+        fresh.endingNoticedAt = null;
+        fresh._cancelRequested = false;
+        fresh.startedAt = nowIso();
+        fresh.updatedAt = fresh.startedAt;
+        fresh.owner = this.owner;
+        job = fresh;
+        this.jobs.set(job.id, job);
+      });
+      if (!job) throw new Error(`Worker/job not found: ${jobId}`);
+      this.threadToJob.set(job.threadId, job.id);
+      this._appendActivity(job, {
+        type: "continued",
+        turnNumber: job.turnCount,
+        prompt: truncateText(prompt.trim(), 4000),
+        summary: `Turn ${job.turnCount}: ${truncateText(prompt.trim(), 120)}`
+      });
+      this._persistAndNotify(job, "started", generation);
+      if (!this._canDispatch(job, generation)) return buildReportV2(job);
+
       if (!this.loadedThreads.has(job.threadId)) {
         const config = this._buildParentBridgeConfig(job.id, job.threadId, job.roundtable || null);
         await client.request("thread/resume", {
           threadId: job.threadId,
           cwd: job.cwd,
-          model: nextModel,
-          sandbox: nextSandbox,
+          model: job.model,
+          sandbox: job.sandbox,
           approvalPolicy: "never",
           ...(Object.keys(config).length ? { config } : {})
         });
+        if (!this._canDispatch(job, generation)) return buildReportV2(job);
         this.loadedThreads.add(job.threadId);
       }
 
-      const turnRes = await client.request("turn/start", {
-        threadId: job.threadId,
-        cwd: job.cwd,
-        model: nextModel,
-        effort: nextEffort,
-        approvalPolicy: "never",
-        input: [{ type: "text", text: prompt.trim(), text_elements: [] }]
-      });
-
-      if (turnRes?.turn?.id) {
-        job.turnId = turnRes.turn.id;
-        job.updatedAt = nowIso();
-        this._persistAndNotify(job, "activity");
-      }
-
-      return buildReportV2(job);
+      return await this._dispatchTurn(job, generation, client, prompt.trim());
     } catch (err) {
-      job.status = "failed";
-      job.error = err?.message || "Failed to continue Codex thread.";
-      job.completedAt = nowIso();
-      job.updatedAt = job.completedAt;
-      this._persistAndNotify(job, "done");
-      throw err;
+      return this._startupFailure(job, generation, err);
     }
   }
 
   async waitJob({ jobId, timeoutSec = DEFAULT_WAIT_SEC, includeDetails = false, conversation = null }) {
-    let job = this.resolveJob(jobId, conversation);
+    let job = this._settleForeign(this.resolveJob(jobId, conversation));
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
@@ -1108,7 +1227,6 @@ export class CodexRuntime extends EventEmitter {
       // Another process drives this job: follow its saved state, and stop following
       // if that process goes away.
       const deadline = performance.now() + boundedTimeoutMs;
-      job = this._settleForeign(job);
       while (!isReadyToReturn(job) && performance.now() < deadline) {
         await new Promise(r => {
           const t = setTimeout(r, Math.min(FOREIGN_WAIT_POLL_MS, Math.max(1, deadline - performance.now())));
@@ -1149,8 +1267,9 @@ export class CodexRuntime extends EventEmitter {
    */
   _markDelivered(job) {
     if (!TERMINAL_STATUSES.has(job.status) || job.reportDeliveredAt) return;
-    const { job: fresh } = this.store.markDelivered(job.id, { turnCount: job.turnCount ?? 1 });
-    job.reportDeliveredAt = fresh?.reportDeliveredAt || job.reportDeliveredAt || null;
+    const turnCount = job.turnCount ?? 1;
+    const { job: fresh } = this.store.markDelivered(job.id, { turnCount });
+    if (fresh && (fresh.turnCount ?? 1) === turnCount) job.reportDeliveredAt = fresh.reportDeliveredAt ?? null;
   }
 
   async steerJob({ jobId, message, conversation = null }) {
@@ -1173,21 +1292,25 @@ export class CodexRuntime extends EventEmitter {
       );
     }
 
+    const generation = job.turnCount;
     const client = await this.ensureClient();
+    if (!this._canDispatch(job, generation)) throw new Error(`Worker ${job.id} is no longer steerable.`);
     await client.request("turn/steer", {
       threadId: job.threadId,
       expectedTurnId: job.turnId,
       input: [{ type: "text", text: message.trim(), text_elements: [] }]
     });
 
-    if (!Array.isArray(job.steers)) job.steers = [];
-    job.steers.push({ ts: nowIso(), message: message.trim() });
-    this._appendActivity(job, {
-      type: "steer",
-      summary: `Steered mid-turn: ${truncateText(message.trim(), 120)}`
-    });
-    job.updatedAt = nowIso();
-    this._persistAndNotify(job, "activity");
+    if (this._canDispatch(job, generation)) {
+      if (!Array.isArray(job.steers)) job.steers = [];
+      job.steers.push({ ts: nowIso(), message: message.trim() });
+      this._appendActivity(job, {
+        type: "steer",
+        summary: `Steered mid-turn: ${truncateText(message.trim(), 120)}`
+      });
+      job.updatedAt = nowIso();
+      this._persistAndNotify(job, "activity", generation);
+    }
 
     return {
       ok: true,
@@ -1240,7 +1363,11 @@ export class CodexRuntime extends EventEmitter {
       summary: `Parent answered (${answered.id}): ${truncateText(answered.answer, 120)}`
     });
     job.updatedAt = nowIso();
-    this._persistAndNotify(job, "activity");
+    if (!this._persistAndNotify(job, "activity")) {
+      const err = new Error(`Worker ${job.id} is no longer waiting for this answer.`);
+      resolver.reject(err);
+      throw err;
+    }
 
     resolver.resolve(answered.answer);
 
@@ -1277,7 +1404,7 @@ export class CodexRuntime extends EventEmitter {
 
     if (mode === "adversarial" || (focus && focus.trim())) {
       const prompt = buildAdversarialReviewPrompt(targetInfo, focus);
-      const report = await this.startTask({
+      return this.startTask({
         prompt,
         conversation,
         cwd: targetInfo.repoRoot,
@@ -1287,98 +1414,32 @@ export class CodexRuntime extends EventEmitter {
         sandbox: "read-only",
         name: name || "Reviewer",
         enableAskParent: false
-      });
-      const job = this.jobs.get(report.jobId);
-      if (job) {
-        job.kind = "adversarial-review";
-        this._persistAndNotify(job, "activity");
-      } else {
-        this.store.updateJob(report.jobId, j => {
-          j.kind = "adversarial-review";
-        });
-      }
-      return buildReportV2(job || report);
+      }, "adversarial-review");
     }
 
-    // Native Codex read-only review via `review/start`
-    const jobId = `rev_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
-    const workerName = this._allocateName(name || "Reviewer");
-    const client = await this.ensureClient();
-
-    const job = {
-      id: jobId,
-      workerName,
-      owner: this.owner,
-      ...turnConversation(conversation),
+    return this._startNewJob({
+      name: name || "Reviewer",
       kind: "review",
-      status: "queued",
-      role: "review",
-      model: profile.model,
-      effort: profile.effort,
-      sandbox: "read-only",
+      conversation,
+      profile,
       cwd: targetInfo.repoRoot,
       prompt: `Native read-only Codex review (${targetInfo.scope}${targetInfo.base ? ` vs ${targetInfo.base}` : ""})`,
-      threadId: null,
-      turnId: null,
-      turnCount: 1,
-      summary: null,
-      error: null,
-      pendingQuestion: null,
-      answeredQuestions: [],
-      steers: [],
-      commandsRan: [],
-      touchedFiles: [],
-      usage: null,
-      activity: [],
-      startedAt: nowIso(),
-      updatedAt: nowIso(),
-      completedAt: null,
-      reportDeliveredAt: null,
-      endingNoticedAt: null
-    };
-    this.jobs.set(job.id, job);
-    this._persistAndNotify(job, "created");
+      review: targetInfo
+    });
+  }
 
-    try {
-      const threadRes = await client.request("thread/start", {
-        cwd: targetInfo.repoRoot,
-        model: profile.model,
-        sandbox: "read-only",
-        approvalPolicy: "never"
-      });
-      const threadId = threadRes?.thread?.id;
-      if (!threadId) throw new Error("codex thread/start returned no thread ID for review.");
-
-      job.threadId = threadId;
-      job.status = "running";
-      job.updatedAt = nowIso();
-      this.loadedThreads.add(threadId);
-      this.threadToJob.set(threadId, job.id);
-      this._appendActivity(job, {
-        type: "started",
-        summary: `Started read-only review (${targetInfo.scope})`
-      });
-      this._persistAndNotify(job, "started");
-
-      const revRes = await client.request("review/start", {
-        threadId,
-        target: targetInfo.codexTarget
-      });
-      if (revRes?.turn?.id) {
-        job.turnId = revRes.turn.id;
-        job.updatedAt = nowIso();
-        this._persistAndNotify(job, "activity");
+  _interruptTurn(job, client, turnId) {
+    if (this.interrupts.has(job)) return this.interrupts.get(job);
+    const interrupt = (async () => {
+      try {
+        await client.request("turn/interrupt", { threadId: job.threadId, turnId }, { timeoutMs: 8000 });
+        return true;
+      } catch {
+        return false;
       }
-
-      return buildReportV2(job);
-    } catch (err) {
-      job.status = "failed";
-      job.error = err?.message || "Failed to start Codex review.";
-      job.completedAt = nowIso();
-      job.updatedAt = job.completedAt;
-      this._persistAndNotify(job, "done");
-      throw err;
-    }
+    })();
+    this.interrupts.set(job, interrupt);
+    return interrupt;
   }
 
   async cancelJob({ jobId, conversation = null }) {
@@ -1397,38 +1458,36 @@ export class CodexRuntime extends EventEmitter {
     }
 
     if (!this._isLocal(job)) {
-      if (this.instances.isAlive(job.owner)) this._assertDrivable(job, "Cancel"); // throws
-      // Its process is gone: record it as interrupted.
-      const swept = this._interruptOrphan(job.id) || job;
+      if (this._hasDriver(job)) this._assertDrivable(job, "Cancel");
+      const swept = this._interruptOrphan(job.id);
+      if (!swept || !TERMINAL_STATUSES.has(swept.status)) {
+        if (swept) this._assertDrivable(swept, "Cancel");
+        throw new Error(`Worker ${job.id} changed while cancelling; check its current status.`);
+      }
       return { ok: true, alreadyTerminal: true, jobId: swept.id, worker: swept.workerName, status: swept.status };
     }
 
+    const generation = job.turnCount;
     job._cancelRequested = true;
     this._rejectPendingQuestion(job.id, new Error("Job cancelled by parent."));
     job.pendingQuestion = null;
 
-    let interruptSent = false;
-    if (this.client && !this.client.closed && job.threadId && job.turnId) {
-      try {
-        await this.client.request(
-          "turn/interrupt",
-          { threadId: job.threadId, turnId: job.turnId },
-          { timeoutMs: 8000 }
-        );
-        interruptSent = true;
-      } catch {
-        // Still mark cancelled locally below
+    const interruptSent = this.client && !this.client.closed && job.threadId && job.turnId
+      ? await this._interruptTurn(job, this.client, job.turnId)
+      : false;
+
+    if (ACTIVE_STATUSES.has(job.status)) {
+      job.status = "cancelled";
+      job.completedAt = nowIso();
+      job.updatedAt = job.completedAt;
+      this._appendActivity(job, {
+        type: "cancelled",
+        summary: interruptSent ? "Cancelled (turn/interrupt confirmed)" : "Cancelled"
+      });
+      if (!this._persistAndNotify(job, "done", generation)) {
+        throw new Error(`Worker ${job.id} changed while cancelling; check its current status.`);
       }
     }
-
-    job.status = "cancelled";
-    job.completedAt = nowIso();
-    job.updatedAt = job.completedAt;
-    this._appendActivity(job, {
-      type: "cancelled",
-      summary: interruptSent ? "Cancelled (turn/interrupt confirmed)" : "Cancelled"
-    });
-    this._persistAndNotify(job, "done");
 
     return {
       ok: true,
@@ -1520,6 +1579,7 @@ export class CodexRuntime extends EventEmitter {
   }
 
   async shutdown() {
+    if (this._flushTimer) clearTimeout(this._flushTimer);
     for (const jobId of [...this.pendingQuestionResolvers.keys()]) {
       this._rejectPendingQuestion(jobId, new Error("Server shutting down."));
     }

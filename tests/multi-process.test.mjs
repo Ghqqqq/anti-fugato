@@ -23,8 +23,9 @@ function tempDir(t, prefix) {
   return dir;
 }
 
-function createRuntime(t, dataDir, instanceOptions = undefined) {
-  const runtime = new CodexRuntime({ dataDir, codexBin: process.execPath, codexArgs: [FAKE_SERVER], instanceOptions });
+function createRuntime(t, dataDir, instanceOptions = undefined, historyDir = null) {
+  const codexArgs = historyDir ? [FAKE_SERVER, "--history-dir", historyDir] : [FAKE_SERVER];
+  const runtime = new CodexRuntime({ dataDir, codexBin: process.execPath, codexArgs, instanceOptions });
   t.after(() => runtime.shutdown());
   return runtime;
 }
@@ -220,27 +221,20 @@ test("late events for a cancelled turn do not overwrite a turn another process s
 test("continuing a thread another process ran resumes it instead of reusing a stale copy", async t => {
   const dataDir = tempDir(t, "af-mp-data-");
   const work = tempDir(t, "af-mp-work-");
+  const history = tempDir(t, "af-mp-rollout-");
   const store = new StateStore(dataDir);
-  const runtime = createRuntime(t, dataDir);
+  const runtime = createRuntime(t, dataDir, undefined, history);
+  const other = createRuntime(t, dataDir, undefined, history);
   const first = await runtime.startTask({ prompt: "first turn", cwd: work, enableAskParent: false });
   await runtime.waitJob({ jobId: first.jobId, timeoutSec: 10 });
 
-  // Another process ran turn 2 and finished.
-  const other = registerInstance(dataDir, "aaaaaaaa");
-  store.updateJob(first.jobId, j => {
-    j.owner = other;
-    j.turnCount = 2;
-  });
-
-  const methods = [];
-  const request = runtime.client.request.bind(runtime.client);
-  runtime.client.request = (method, ...rest) => {
-    methods.push(method);
-    return request(method, ...rest);
-  };
-  const third = await runtime.continueTask({ jobId: first.jobId, prompt: "turn three" });
-  assert.equal(third.turnCount ?? store.loadJob(first.jobId).turnCount, 3);
-  assert.deepEqual(methods.slice(0, 2), ["thread/resume", "turn/start"]);
+  const second = await other.continueTask({ jobId: first.jobId, prompt: "PRODUCE_SENTINEL" });
+  const produced = await other.waitJob({ jobId: first.jobId, timeoutSec: 10 });
+  assert.equal(produced.summary, `sentinel:${second.turnId}`);
+  const third = await runtime.continueTask({ jobId: first.jobId, prompt: "READ_HISTORY" });
+  assert.equal(third.turnCount, 3);
+  const observed = await runtime.waitJob({ jobId: first.jobId, timeoutSec: 10 });
+  assert.ok(observed.summary.includes(produced.summary));
   assert.equal(store.loadJob(first.jobId).owner.instanceId, runtime.instanceId);
 });
 
@@ -299,7 +293,7 @@ test("diagnostics keep identifiers but not text or secrets", () => {
   assert.equal(out.conversationId, "ec33ebf9-0cba-4100-8142-c61503f6c587");
   assert.equal(out.hookEventName, "PreInvocation");
   assert.equal(out.transcriptPath, "/Users/me/.gemini/antigravity/transcript.jsonl");
-  assert.equal(out.prompt, "<text 19 chars>");
+  assert.equal(out.prompt, "<omitted>");
   assert.match(out.accessToken, /^<redacted/);
   assert.match(out.nested.authorization, /^<redacted/);
   assert.equal(out.nested.note, "<text 16 chars>");

@@ -15,8 +15,17 @@ export function ensureDir(dirPath) {
 export function atomicWriteJson(filePath, data) {
   ensureDir(path.dirname(filePath));
   const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  fs.renameSync(tmpPath, filePath);
+  try {
+    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // Preserve the original write error.
+    }
+    throw err;
+  }
 }
 
 const LOCK_STALE_MS = 10_000;
@@ -50,16 +59,41 @@ function pidAlive(pid) {
   }
 }
 
-/** A lock is abandoned when its holder process is gone, or (holder unknown) it is old. */
-function lockAbandoned(lockPath, stat) {
+/** A dead pid is definitive; age alone can be a wall-clock jump after sleep. */
+function lockAbandoned(lockPath, stat, confirmed) {
   let holder = NaN;
   try {
     holder = Number.parseInt(fs.readFileSync(lockPath, "utf8"), 10);
   } catch {
     // unreadable: fall back to age
   }
-  if (Number.isInteger(holder) && holder > 0) return !pidAlive(holder) || Date.now() - stat.mtimeMs > LOCK_STALE_MS * 6;
-  return Date.now() - stat.mtimeMs > LOCK_STALE_MS;
+  const known = Number.isInteger(holder) && holder > 0;
+  if (known && !pidAlive(holder)) return true;
+  return confirmed && Date.now() - stat.mtimeMs > LOCK_STALE_MS * (known ? 6 : 1);
+}
+
+function reapLock(lockPath, ino) {
+  const tombstone = `${lockPath}.reap.${process.pid}.${crypto.randomBytes(8).toString("hex")}`;
+  fs.renameSync(lockPath, tombstone);
+  try {
+    let moved;
+    try {
+      moved = fs.statSync(tombstone);
+    } catch {
+      // Restore a lock we cannot verify, just as for an inode mismatch.
+    }
+    if (moved?.ino !== ino) {
+      // Another reaper won. A third contender can still acquire in the window
+      // between rename and restore; link never overwrites that newer lock.
+      try {
+        fs.linkSync(tombstone, lockPath);
+      } catch (err) {
+        if (err?.code !== "EEXIST") throw err;
+      }
+    }
+  } finally {
+    fs.rmSync(tombstone, { force: true });
+  }
 }
 
 /**
@@ -79,32 +113,36 @@ export function withFileLock(lockPath, fn, { waitMs = LOCK_WAIT_MS, onTimeout = 
   if (heldLocks.has(lockPath)) return fn();
   ensureDir(path.dirname(lockPath));
   const deadline = performance.now() + waitMs;
+  const confirmMs = Math.max(1000, waitMs / 2);
+  let observed = null;
   let fd = null;
-  while (fd === null) {
+  do {
     try {
       fd = fs.openSync(lockPath, "wx", 0o600);
       fs.writeSync(fd, `${process.pid}\n`);
+      break;
     } catch (err) {
-      if (fd !== null || err?.code !== "EEXIST") break;
-      let stat = null;
-      try {
-        stat = fs.statSync(lockPath);
-      } catch {
-        continue; // released between open and stat
-      }
-      if (lockAbandoned(lockPath, stat)) {
+      if (fd !== null) break;
+      if (err?.code === "EEXIST") {
         try {
-          // Only reap the file we judged abandoned, not a fresh lock that replaced it.
-          if (fs.statSync(lockPath).ino === stat.ino) fs.rmSync(lockPath, { force: true });
+          const stat = fs.statSync(lockPath);
+          const now = performance.now();
+          if (observed?.ino !== stat.ino) observed = { ino: stat.ino, since: now };
+          if (lockAbandoned(lockPath, stat, now - observed.since >= confirmMs)) {
+            reapLock(lockPath, stat.ino);
+            observed = null;
+          }
         } catch {
-          // gone already
+          observed = null;
         }
-        continue;
+      } else {
+        observed = null;
       }
-      if (performance.now() >= deadline) break;
-      sleepSync(5 + Math.floor(Math.random() * 20));
     }
-  }
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) break;
+    sleepSync(Math.min(remaining, 5 + Math.floor(Math.random() * 21)));
+  } while (performance.now() < deadline);
   if (fd === null && onTimeout === "throw") throw new LockBusyError(lockPath);
   if (fd === null && onTimeout === "skip") return undefined;
   if (fd !== null) heldLocks.add(lockPath);

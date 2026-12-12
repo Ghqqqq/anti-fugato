@@ -81,8 +81,8 @@ function toolErr(err) {
 function instrumentHostDiagnostics(server, dataDir) {
   server.server.oninitialized = () => {
     try {
-      const client = describe(server.server.getClientVersion?.() ?? null);
-      const capabilities = describe(server.server.getClientCapabilities?.() ?? null);
+      const client = describe(server.server.getClientVersion?.() ?? null, "clientInfo");
+      const capabilities = describe(server.server.getClientCapabilities?.() ?? null, "capabilities");
       recordHostDiagnostic(dataDir, "clients", JSON.stringify([client, process.pid]), {
         pid: process.pid,
         clientInfo: client,
@@ -99,12 +99,13 @@ function instrumentHostDiagnostics(server, dataDir) {
     register(name, config, (...args) => {
       try {
         const info = describeToolExtra(args[args.length - 1]);
-        const signature = `${name}|${info.extraKeys.join(",")}|${JSON.stringify(info.meta)}`;
-        const shape = `${name}|${info.extraKeys.join(",")}|${Object.keys(info.meta || {}).sort().join(",")}`;
+        const tool = describe(name, "toolName");
+        const signature = `${tool}|${info.extraKeys.join(",")}|${JSON.stringify(info.meta)}`;
+        const shape = `${tool}|${info.extraKeys.join(",")}|${Object.keys(info.meta || {}).sort().join(",")}`;
         const count = seen.get(shape) || 0;
         if (count < 3) {
           seen.set(shape, count + 1);
-          recordHostDiagnostic(dataDir, "toolCalls", signature, { pid: process.pid, tool: name, ...info });
+          recordHostDiagnostic(dataDir, "toolCalls", signature, { pid: process.pid, tool, ...info });
         }
       } catch {
         // never affect the call
@@ -698,7 +699,7 @@ export function createAntiFugatoServer(options = {}) {
     async args => {
       try {
         const ctx = args?.context || {};
-        const context = describe(ctx);
+        const context = describe(ctx, "hostContext");
         recordHostDiagnostic(runtime.dataDir, "hostContexts", JSON.stringify(context), {
           pid: process.pid,
           keys: Object.keys(ctx).sort(),

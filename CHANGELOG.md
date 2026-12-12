@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.3.2
+
+Every Antigravity conversation shares one Anti-Fugato server, so until now
+Codex Live, the reminders and `codex_status` mixed workers from all of them.
+Each conversation now sees its own work.
+
+- **Codex Live opens on this conversation.** A switch at the top of the list
+  flips between *This conversation* and *All*. In All, workers and roundtables
+  from elsewhere carry an *other chat* tag. If a worker in another conversation
+  is waiting for an answer, a hint says so and the status dot still lights up.
+  The global pane, which belongs to no conversation, shows everything as before.
+- **Reminders reach the right conversation.** The hook reminds only the
+  conversation that dispatched a worker (or the top level of that conversation),
+  so another conversation can no longer use up a one-time "finished" notice.
+- **`codex_status` lists this conversation** by default; `scope: "all"` lists
+  every conversation. Looking up one worker by id or name works from anywhere.
+- **How it works.** Antigravity sends the calling conversation with every tool
+  call. Jobs, roundtables and journal entries record it, keyed by the root
+  conversation, so work dispatched by a subagent belongs to the conversation
+  that asked for it. Older records without a conversation show under All and
+  still get reminders.
+
+Safer ownership across clients, after an independent review of 0.3.1:
+
+- **Cancelling right after a follow-up really cancels.** A turn cancelled
+  while it is still starting is not started afterwards, and a start already on
+  its way is interrupted as soon as Codex names the turn.
+- **No stale writes.** Every save that follows a wait checks that this process
+  still owns the same turn, so a late reply can no longer overwrite a newer
+  turn started elsewhere. Events from an older turn (for example the
+  "interrupted" event of a cancelled turn) are recognised and dropped.
+- **One follow-up wins.** If a worker ran another turn while a follow-up was
+  being set up, the follow-up is refused with a clear message instead of
+  starting a second turn.
+- **Sleep-safe.** A server started after the Mac slept for a day no longer
+  deletes a sleeping owner's heartbeat and cancels its worker. A heartbeat file
+  that briefly cannot be read is not taken as a crash, and a lock held by a
+  process that is only frozen is not taken over on wake.
+- **Locks.** Claims fail with "busy, try again" instead of running unlocked;
+  every retry respects its deadline; two processes reclaiming the same dead lock
+  can no longer delete each other's fresh lock; failed writes leave no
+  temporary files. If the state lock stays busy while a turn is running, the
+  update is written shortly afterwards instead of giving the worker up.
+- **Recovery.** The index is repaired from the job files at start-up and once
+  a minute, so a crash between the two writes no longer leaves a worker listed
+  as running forever. A failure while starting a turn marks it failed.
+- **Fixes.** Waiting on a worker whose process has exited no longer returns a
+  question nobody can answer. "Report read" and "finished" notices are tied to
+  the turn they were about. Cancelling a worker that another client restarted
+  in the meantime is refused instead of reporting success.
+- **Diagnostics privacy.** Values are kept only for known metadata fields
+  (conversation ids, event names, model, paths, locale); every other string is
+  reduced to its length, and prompt, argument and message fields are omitted
+  entirely.
+
 ## 0.3.1
 
 Several Antigravity clients (the app, an IDE window, the `agy` CLI) each start

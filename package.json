@@ -1,6 +1,6 @@
 {
   "name": "anti-fugato",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "type": "module",
   "description": "Anti-Fugato: run OpenAI Codex workers and cross-model roundtables inside Google Antigravity, with evidence-first reports and the Codex Live side pane.",
@@ -14,7 +14,7 @@
     "build": "npm run build:ui && npm run build:server",
     "typecheck": "tsc -p tsconfig.json",
     "preview": "npm run build:ui && node server/ui/preview/build-preview.mjs",
-    "test": "node --test tests/runtime.test.mjs tests/forum.test.mjs tests/mcp-server.test.mjs tests/hook.test.mjs tests/multi-process.test.mjs tests/conversation-scope.test.mjs tests/ui-logic.test.mjs",
+    "test": "node --test tests/runtime.test.mjs tests/forum.test.mjs tests/mcp-server.test.mjs tests/hook.test.mjs tests/multi-process.test.mjs tests/conversation-scope.test.mjs tests/state-safety.test.mjs tests/turn-safety.test.mjs tests/ui-logic.test.mjs",
     "test:live": "node --test tests/live-codex.test.mjs",
     "verify": "npm run typecheck && npm run build && npm test"
   },

@@ -13,7 +13,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { conversationFromHook, recordConversationLink, remindsConversation } from "../server/lib/conversation.mjs";
-import { describe, describeHookPayload, recordHostDiagnostic } from "../server/lib/host-diagnostics.mjs";
+import { describeHookPayload, hookDiagnosticSignature, recordHostDiagnostic } from "../server/lib/host-diagnostics.mjs";
 import { InstanceRegistry } from "../server/lib/instances.mjs";
 import { StateStore, safeReadJson } from "../server/lib/state-store.mjs";
 import { stripTerminalControl, truncateText } from "../server/lib/report.mjs";
@@ -66,7 +66,7 @@ export async function runPreInvocationHook(rawStdin, env = process.env) {
   try {
     if (fs.existsSync(dataDir)) {
       const described = describeHookPayload(payload);
-      const signature = JSON.stringify([describe(payload.hookEventName), describe(payload.conversationId), described.keys]);
+      const signature = hookDiagnosticSignature(payload);
       recordHostDiagnostic(dataDir, "hooks", signature, described);
     }
   } catch {
@@ -125,15 +125,17 @@ export async function runPreInvocationHook(rawStdin, env = process.env) {
     const summaryParts = [];
     for (const j of unreported) {
       try {
-        store.markEndingNoticed(j.id);
+        const { marked } = store.markEndingNoticed(j.id, { turnCount: j.turnCount ?? 1 });
+        if (marked) summaryParts.push(`${stripTerminalControl(j.workerName)} (\`${j.id}\`: ${j.status})`);
       } catch {
         // best effort
       }
-      summaryParts.push(`${stripTerminalControl(j.workerName)} (\`${j.id}\`: ${j.status})`);
     }
-    notices.push(
-      `Anti-Fugato: ${unreported.length} background Codex worker(s) finished without an inspected report: ${summaryParts.join(", ")}. Call \`codex_status(jobId="<id>")\` to inspect observed evidence.`
-    );
+    if (summaryParts.length > 0) {
+      notices.push(
+        `Anti-Fugato: ${summaryParts.length} background Codex worker(s) finished without an inspected report: ${summaryParts.join(", ")}. Call \`codex_status(jobId="<id>")\` to inspect observed evidence.`
+      );
+    }
   }
 
   if (notices.length === 0) {

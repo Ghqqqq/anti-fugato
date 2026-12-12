@@ -9,7 +9,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import process from "node:process";
 
-import { atomicWriteJson, ensureDir, safeReadJson } from "./state-store.mjs";
+import { atomicWriteJson, ensureDir } from "./state-store.mjs";
 
 export const HEARTBEAT_MS = 20_000;
 export const OWNER_STALE_MS = 90_000;
@@ -26,6 +26,16 @@ function pidAlive(pid) {
   }
 }
 
+/** Missing (undefined) is definitive; unreadable or malformed (null) is not. */
+function readHeartbeat(file) {
+  try {
+    const record = JSON.parse(fs.readFileSync(file, "utf8"));
+    return Number.isInteger(record?.pid) && record.pid > 0 ? record : null;
+  } catch (err) {
+    return err?.code === "ENOENT" ? undefined : null;
+  }
+}
+
 export class InstanceRegistry {
   constructor(
     dataDir,
@@ -35,7 +45,7 @@ export class InstanceRegistry {
     this.heartbeatMs = heartbeatMs;
     this.staleMs = staleMs;
     this.staleConfirmMs = staleConfirmMs;
-    /** instanceId -> monotonic time we first saw its heartbeat stale while its pid existed */
+    /** instanceId -> { beatAt, since } for the same consistently stale observation */
     this.staleSince = new Map();
     this.self = {
       instanceId: crypto.randomBytes(6).toString("hex"),
@@ -91,16 +101,20 @@ export class InstanceRegistry {
     if (id === this.self.instanceId) return true;
     const file = this.file(id);
     if (!file) return false;
-    const rec = safeReadJson(file, null);
-    if (!rec || !pidAlive(rec.pid)) return false;
-    const beatAt = Date.parse(rec.heartbeatAt || "");
-    if (Number.isFinite(beatAt) && Date.now() - beatAt <= this.staleMs) {
+    const rec = readHeartbeat(file);
+    if (rec === undefined || (rec && !pidAlive(rec.pid))) {
+      this.staleSince.delete(id);
+      return false;
+    }
+    const beatAt = typeof rec?.heartbeatAt === "string" ? rec.heartbeatAt : null;
+    if (beatAt && Date.now() - Date.parse(beatAt) <= this.staleMs) {
       this.staleSince.delete(id);
       return true;
     }
     const now = performance.now();
-    if (!this.staleSince.has(id)) this.staleSince.set(id, now);
-    return now - this.staleSince.get(id) < this.staleConfirmMs;
+    const previous = this.staleSince.get(id);
+    if (previous?.beatAt !== beatAt) this.staleSince.set(id, { beatAt, since: now });
+    return now - this.staleSince.get(id).since < this.staleConfirmMs;
   }
 
   /** Drop heartbeat files of processes that are long gone. */
@@ -114,15 +128,13 @@ export class InstanceRegistry {
     for (const name of names) {
       if (!name.endsWith(".json")) continue;
       const file = path.join(this.dir, name);
-      const rec = safeReadJson(file, null);
-      const beatAt = Date.parse(rec?.heartbeatAt || "");
-      const dead = !rec || !Number.isFinite(beatAt) || Date.now() - beatAt > PRUNE_AFTER_MS || !pidAlive(rec.pid);
-      if (dead && rec?.instanceId !== this.self.instanceId) {
-        try {
-          fs.rmSync(file, { force: true });
-        } catch {
-          // ignore
-        }
+      const rec = readHeartbeat(file);
+      if (rec === undefined || rec?.instanceId === this.self.instanceId) continue;
+      try {
+        const dead = rec ? !pidAlive(rec.pid) : Date.now() - fs.statSync(file).mtimeMs > PRUNE_AFTER_MS;
+        if (dead) fs.rmSync(file, { force: true });
+      } catch {
+        // ignore
       }
     }
   }

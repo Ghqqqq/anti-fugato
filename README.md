@@ -82,7 +82,8 @@ reach for Codex.
 
 Codex Live is an MCP App that opens in Antigravity's side pane (or as a full
 tab). It polls the local server through app-only tools, so watching costs no
-model tokens.
+model tokens. It opens on the current conversation's workers and roundtables;
+the switch at the top shows every conversation.
 
 <table>
   <tr>
@@ -163,7 +164,7 @@ The MCP server exposes these tools to the agent:
 | `codex_steer` | Add guidance to a running turn |
 | `codex_answer` | Answer a pending `ask_parent` question |
 | `codex_review` | Read-only `native` or `adversarial` review |
-| `codex_status` | List workers or fetch one full evidence report |
+| `codex_status` | List this conversation's workers (`scope: "all"` for every conversation) or fetch one full evidence report |
 | `codex_cancel` | Interrupt an active worker |
 | `codex_models` | List available Codex models and role presets |
 | `codex_journal` | Record goals, criteria and verdicts that survive compaction |
@@ -195,6 +196,11 @@ drives it: other clients see its progress but leave answering, steering and
 cancelling to its owner, and a job is only marked interrupted once its owning
 process has exited.
 
+Antigravity sends the calling conversation with every tool call, and the hook
+receives it too. Jobs, roundtables and journal entries record the root
+conversation, so Codex Live, the hook's reminders and `codex_status` default to
+the conversation you are in.
+
 ## Configuration
 
 | Variable | Effect |
@@ -216,14 +222,15 @@ agy plugin validate --strict .
 
 `npm run preview` writes `server/ui/preview/dist/preview.html`, which hosts the
 pane in a mock MCP Apps host with fixture data. Open it with
-`?state=overview|workers|ask|running|done|failed|roundtable|journal|empty` and
+`?state=overview|workers|elsewhere|unscoped|ask|running|done|failed|roundtable|journal|empty` and
 `&theme=dark|light` to check every view without Antigravity or Codex.
 
 `${PLUGIN_DATA}/diagnostics/host-metadata.json` records what the host sends
 (MCP client info, tool-call metadata, hook payload fields and the pane's host
-context). It keeps keys, ids, enum names and paths; other text is reduced to its
-length and credential-like fields are redacted. Check it when a feature depends
-on host behaviour.
+context). It keeps values only for known metadata fields (conversation ids,
+event names, model, paths, locale); other text is reduced to its length, prompt
+and argument fields are omitted, and credential-like fields are redacted. Check
+it when a feature depends on host behaviour.
 
 Codex Live lives in `server/ui/` (Preact, bundled with esbuild into one HTML
 file). `server/dist/` is committed so GitHub installs work; rebuild it with

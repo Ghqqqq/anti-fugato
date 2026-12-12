@@ -1,9 +1,11 @@
 // Which Antigravity conversation a request, hook run, job, roundtable or journal entry
 // belongs to.
 //
-// Antigravity sends the calling conversation in every MCP request's `_meta`, including
-// the Codex Live pane's own app-only calls (observed: "antigravity.google/conversation_id").
-// The host also defines root/parent conversation ids and an agent name for subagents.
+// Antigravity puts the calling conversation in the `_meta` of every `tools/call`
+// ("antigravity.google/conversation_id"; resource reads carry none). Calls the model
+// makes from a subagent also carry `root_conversation_id` and `parent_conversation_id`.
+// Calls from an MCP App pane carry only the conversation that owns the pane, and an
+// empty id from the global (conversation-less) view, which therefore stays unscoped.
 // Hook payloads carry `conversationId` and `rootConversationId`.
 //
 // Subagents (such as the codex-worker subagent that usually calls codex_start) run in
