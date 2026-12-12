@@ -440,6 +440,49 @@ kbd {
 .list {
   padding: 6px 6px 20px;
 }
+.scope-switch {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  height: 26px;
+  margin: 4px 8px 6px;
+  padding: 2px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.scope-switch button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.scope-switch button[aria-pressed="true"] {
+  background: var(--bg-selected);
+  color: var(--text);
+  font-weight: 500;
+}
+.scope-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scope-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 8px 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  font-size: 12px;
+  color: var(--warn);
+  background: var(--tint-warn);
+}
 .group + .group {
   margin-top: 8px;
 }
@@ -501,6 +544,9 @@ button.row[data-tone="waiting"]:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.row[data-scope="other"] .row-name {
+  color: var(--text-2);
+}
 .row-tag {
   min-width: 0;
   flex: 0 1 auto;
@@ -509,6 +555,18 @@ button.row[data-tone="waiting"]:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.row-tag.scope-tag {
+  flex: none;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-3);
+  border: 1px solid var(--border-2);
+  border-radius: 999px;
+}
+.empty-body p + .link-btn {
+  margin-top: 10px;
 }
 .row-aside {
   flex: none;

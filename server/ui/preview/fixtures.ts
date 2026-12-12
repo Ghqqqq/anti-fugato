@@ -8,12 +8,16 @@ const now = Date.now();
 const ago = (sec: number) => new Date(now - sec * 1000).toISOString();
 
 const CWD = "/Users/dev/projects/ledger";
+const here = { id: "ledger", rootId: "ledger" };
+const other = { id: "statements", rootId: "statements" };
 
 let seq = 0;
 const act = (sec: number, entry: Json) => ({ seq: ++seq, ts: ago(sec), ...entry });
 
 const noether: Json = {
   id: "job-noether",
+  conversation: here,
+  conversationRoots: [here.rootId],
   workerName: "Noether",
   kind: "task",
   status: "running",
@@ -56,6 +60,8 @@ const noether: Json = {
 
 const hopper: Json = {
   id: "job-hopper",
+  conversation: other,
+  conversationRoots: [other.rootId],
   workerName: "Hopper",
   kind: "task",
   status: "needs_answer",
@@ -92,6 +98,8 @@ const hopper: Json = {
 
 const lovelace: Json = {
   id: "job-lovelace",
+  conversation: other,
+  conversationRoots: [other.rootId],
   workerName: "Lovelace",
   kind: "review",
   status: "completed",
@@ -152,6 +160,8 @@ const turing: Json = {
 const roomId = "rt-sqlite-cache";
 const curie: Json = {
   id: "job-curie",
+  conversation: here,
+  conversationRoots: [here.rootId],
   workerName: "Curie",
   kind: "task",
   status: "running",
@@ -178,6 +188,7 @@ const curie: Json = {
 
 const room: Json = {
   roomId,
+  conversation: here,
   title: "Move the statement cache to SQLite?",
   goal: "Decide whether the in-memory statement cache should move to SQLite before the 2.0 release.\nConstraints: no new native deps on Windows; cold start under 400 ms.",
   cwd: CWD,
@@ -209,8 +220,8 @@ const room: Json = {
 
 const journal: Json[] = [
   { id: "j3", createdAt: ago(1100), type: "verdict", title: "Lovelace review accepted with one fix", body: "Finding 1 is real (-0.00). Finding 2 deferred to the export ticket.", verdict: "accepted", jobIds: ["job-lovelace"] },
-  { id: "j2", createdAt: ago(1500), type: "criteria", title: "Acceptance for the rounding fix", body: "1. roundHalfEven(-0.125) = -0.12\n2. money tests green\n3. regression test added" },
-  { id: "j1", createdAt: ago(1600), type: "goal", title: "Ship ledger 2.0 money fixes", body: "Fix rounding, add CSV export, decide on cache persistence." }
+  { id: "j2", createdAt: ago(1500), type: "criteria", title: "Acceptance for the rounding fix", body: "1. roundHalfEven(-0.125) = -0.12\n2. money tests green\n3. regression test added", conversation: here },
+  { id: "j1", createdAt: ago(1600), type: "goal", title: "Ship ledger 2.0 money fixes", body: "Fix rounding, add CSV export, decide on cache persistence.", conversation: here }
 ];
 
 function counts(jobs: Json[], rooms: Json[]) {
@@ -226,11 +237,21 @@ function build(jobs: Json[], rooms: Json[], extra: Json = {}) {
   return { updatedAt: new Date(now).toISOString(), counts: counts(jobs, rooms), jobs, rooms, journal, ...extra };
 }
 
+const workers = [noether, curie, hopper, lovelace, turing];
+
 export const FIXTURES: Record<string, Json> = {
   empty: { updatedAt: new Date(now).toISOString(), counts: counts([], []), jobs: [], rooms: [], journal: [] },
   overview: build([curie, noether, hopper, lovelace, turing], [room]),
   running: build([noether, hopper, lovelace], [], { focusJobId: "job-noether" }),
-  workers: build([noether, hopper, lovelace, turing], []),
+  workers: build(workers, [room], {
+    viewer: { conversationId: here.id, rootConversationId: here.rootId },
+    scopedCounts: counts([noether, curie], [room])
+  }),
+  elsewhere: build(workers, [room], {
+    viewer: { conversationId: "new", rootConversationId: "new" },
+    scopedCounts: counts([], [])
+  }),
+  unscoped: build([noether, hopper, lovelace, turing], [], { viewer: null, scopedCounts: null }),
   ask: build([hopper, noether, lovelace], [], { focusJobId: "job-hopper" }),
   done: build([lovelace, noether, turing], [], { focusJobId: "job-lovelace" }),
   failed: build([turing, lovelace], [], { focusJobId: "job-turing" }),

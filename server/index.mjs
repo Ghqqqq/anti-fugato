@@ -8,6 +8,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 import { CodexRuntime } from "./lib/codex-runtime.mjs";
+import { conversationFromMeta, storedConversation } from "./lib/conversation.mjs";
 import { VERSION } from "./lib/version.mjs";
 import { CERTAINTY_LABELS, EVENT_KINDS, formatForumReadText } from "./lib/forum.mjs";
 import { describe, describeToolExtra, recordHostDiagnostic } from "./lib/host-diagnostics.mjs";
@@ -58,6 +59,10 @@ function toolOk(text, structuredContent = undefined) {
     content: [{ type: "text", text }],
     ...(structuredContent !== undefined ? { structuredContent } : {})
   };
+}
+
+function countLabel(count, noun) {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 function toolErr(err) {
@@ -115,6 +120,8 @@ export function createAntiFugatoServer(options = {}) {
     { capabilities: { tools: {}, resources: {} } }
   );
   instrumentHostDiagnostics(server, runtime.dataDir);
+  const requestConversation = extra => conversationFromMeta(extra?._meta, runtime.dataDir);
+  const withConversation = (args, extra) => ({ ...args, conversation: requestConversation(extra) });
 
   // ---------------------------------------------------------------------------
   // MCP App Resource: Live Codex Side Pane (zero model token cost)
@@ -182,9 +189,9 @@ export function createAntiFugatoServer(options = {}) {
           .describe("Seated persona name in the bound Roundtable room (e.g., conjecturer, critic, improver, steward, integrator, calibrator).")
       }
     },
-    async args => {
+    async (args, extra) => {
       try {
-        let report = await runtime.startTask(args);
+        let report = await runtime.startTask(withConversation(args, extra));
         if (args.waitSec && args.waitSec > 0) {
           report = await runtime.waitJob({ jobId: report.jobId, timeoutSec: args.waitSec });
         }
@@ -207,9 +214,9 @@ export function createAntiFugatoServer(options = {}) {
         includeDetails: z.boolean().optional().describe("Include full command output snippets and extended activity log.")
       }
     },
-    async args => {
+    async (args, extra) => {
       try {
-        const report = await runtime.waitJob(args);
+        const report = await runtime.waitJob(withConversation(args, extra));
         return toolOk(formatReportText(report), report);
       } catch (err) {
         return toolErr(err);
@@ -232,9 +239,9 @@ export function createAntiFugatoServer(options = {}) {
         waitSec: z.number().min(0).max(120).optional().describe("Optional seconds to wait immediately after dispatching (default: 0).")
       }
     },
-    async args => {
+    async (args, extra) => {
       try {
-        let report = await runtime.continueTask(args);
+        let report = await runtime.continueTask(withConversation(args, extra));
         if (args.waitSec && args.waitSec > 0) {
           report = await runtime.waitJob({ jobId: report.jobId, timeoutSec: args.waitSec });
         }
@@ -256,9 +263,9 @@ export function createAntiFugatoServer(options = {}) {
         message: z.string().min(1).describe("Steering note or correction to inject into the active turn.")
       }
     },
-    async args => {
+    async (args, extra) => {
       try {
-        const res = await runtime.steerJob(args);
+        const res = await runtime.steerJob(withConversation(args, extra));
         return toolOk(
           `Steered **${res.worker}** (\`${res.jobId}\`, turn \`${res.turnId}\`) mid-turn.`,
           res
@@ -287,9 +294,9 @@ export function createAntiFugatoServer(options = {}) {
           .describe("Optional seconds to keep waiting after delivering the answer (default: 0).")
       }
     },
-    async args => {
+    async (args, extra) => {
       try {
-        const res = await runtime.answerQuestion(args);
+        const res = await runtime.answerQuestion(withConversation(args, extra));
         if (args.waitSec && args.waitSec > 0) {
           const report = await runtime.waitJob({ jobId: res.jobId, timeoutSec: args.waitSec });
           return toolOk(formatReportText(report), report);
@@ -323,9 +330,9 @@ export function createAntiFugatoServer(options = {}) {
         waitSec: z.number().min(0).max(120).optional().describe("Optional seconds to wait immediately (default: 0).")
       }
     },
-    async args => {
+    async (args, extra) => {
       try {
-        let report = await runtime.startReview(args);
+        let report = await runtime.startReview(withConversation(args, extra));
         if (args.waitSec && args.waitSec > 0) {
           report = await runtime.waitJob({ jobId: report.jobId, timeoutSec: args.waitSec });
         }
@@ -341,24 +348,27 @@ export function createAntiFugatoServer(options = {}) {
     {
       title: "Inspect Codex Worker Status & Evidence",
       description:
-        "List recent/active Codex workers or inspect one worker's full Evidence-First Report v2 (commandsRan, touchedFiles, pendingQuestion, summary, token usage).",
+        'List recent/active Codex workers in this conversation (all workers when conversation metadata is unavailable). Use scope: "all" to include other and unknown conversations. Pass jobId to inspect one worker regardless of scope, with its full Evidence-First Report v2 (commandsRan, touchedFiles, pendingQuestion, summary, token usage).',
       inputSchema: {
         jobId: z.string().optional().describe("Optional job ID, worker name, or thread ID to inspect in detail."),
+        scope: z.enum(["conversation", "all"]).optional().describe("List workers for this root conversation or all conversations."),
         includeDetails: z.boolean().optional().describe("Include command output snippets and extended activity log."),
         cwd: z.string().optional().describe("Optional workspace filter when listing jobs.")
       }
     },
-    async args => {
+    async (args, extra) => {
       try {
-        const res = runtime.getStatus(args);
+        const res = runtime.getStatus(withConversation(args, extra));
         if (res.mode === "single") {
           return toolOk(formatReportText(res.report), res.report);
         }
         const lines = [
-          `Codex workers: ${res.counts.running} running, ${res.counts.needsAnswer} needs_answer, ${res.counts.completed} completed, ${res.counts.failed} failed, ${res.counts.cancelled} cancelled.`
+          `Codex workers: ${res.counts.running} running, ${res.counts.needsAnswer} needs_answer, ${res.counts.completed} completed, ${res.counts.failed} failed, ${res.counts.cancelled} cancelled.`,
+          `Scope: ${res.scope}. ${countLabel(res.otherConversations, "worker")} excluded by conversation.` +
+            (res.scope === "conversation" ? ' Use scope: "all" to include other and unknown conversations.' : "")
         ];
         if (res.jobs.length === 0) {
-          lines.push("No Codex workers recorded yet.");
+          lines.push("No Codex workers in this scope.");
         } else {
           lines.push("");
           for (const j of res.jobs.slice(0, 15)) {
@@ -384,9 +394,9 @@ export function createAntiFugatoServer(options = {}) {
         jobId: z.string().min(1).describe("Job ID or worker name to cancel.")
       }
     },
-    async args => {
+    async (args, extra) => {
       try {
-        const res = await runtime.cancelJob(args);
+        const res = await runtime.cancelJob(withConversation(args, extra));
         return toolOk(
           `Worker **${res.worker}** (\`${res.jobId}\`) is \`${res.status}\`${res.interruptSent ? " (turn/interrupt confirmed)" : ""}.`,
           res
@@ -438,13 +448,16 @@ export function createAntiFugatoServer(options = {}) {
         verdict: z.enum(["accepted", "reworked", "rejected", "pending"]).optional().describe("Acceptance verdict when type=verdict.")
       }
     },
-    async args => {
+    async (args, extra) => {
       try {
         if (args.action === "add") {
           if (!args.title && !args.body) {
             throw new Error("Provide `title` or `body` when action=add.");
           }
-          const entry = runtime.store.appendJournalEntry(args);
+          const entry = runtime.store.appendJournalEntry({
+            ...args,
+            conversation: storedConversation(requestConversation(extra))
+          });
           return toolOk(`Recorded journal entry \`${entry.id}\` (${entry.type}): ${entry.title || entry.body.slice(0, 80)}`, entry);
         }
         const entries = runtime.store.getJournal(args.cwd || null).slice(0, 20);
@@ -487,9 +500,9 @@ export function createAntiFugatoServer(options = {}) {
           .describe("Optional per-persona backend assignment (defaults to codex; assign 'antigravity' for Gemini subagent seats).")
       }
     },
-    async args => {
+    async (args, extra) => {
       try {
-        const room = runtime.forum.createRoom(args);
+        const room = runtime.forum.createRoom(withConversation(args, extra));
         const lines = [
           `Created Roundtable **\`${room.roomId}\`** (${room.intensity}) — ${room.title}`,
           "",
@@ -636,12 +649,18 @@ export function createAntiFugatoServer(options = {}) {
         }
       }
     },
-    async args => {
-      const state = runtime.getLiveState();
-      const summary = `Codex Live opened (${state.counts.running} running, ${state.counts.needsAnswer} waiting for answer, ${state.counts.openRooms} open roundtables, ${state.counts.total} workers).`;
+    async (args, extra) => {
+      const viewer = requestConversation(extra);
+      const state = runtime.getLiveState({ viewer });
+      const scoped = state.scopedCounts;
+      const summary = scoped
+        ? `Codex Live opened: this conversation has ${scoped.running} running, ${scoped.needsAnswer} waiting for an answer, ` +
+          `${countLabel(scoped.openRooms, "open roundtable")} (${countLabel(scoped.total, "worker")}); ` +
+          `${countLabel(state.counts.total - scoped.total, "more worker")} in other conversations.`
+        : `Codex Live opened (${state.counts.running} running, ${state.counts.needsAnswer} waiting for answer, ${state.counts.openRooms} open roundtables, ${state.counts.total} workers).`;
       return toolOk(summary, {
         ...state,
-        focusJobId: args?.focusJobId ?? null,
+        focusJobId: runtime.resolveJob(args?.focusJobId, viewer)?.id ?? args?.focusJobId ?? null,
         focusRoomId: args?.focusRoomId ?? null
       });
     }
@@ -660,8 +679,8 @@ export function createAntiFugatoServer(options = {}) {
       inputSchema: {},
       _meta: APP_ONLY_META
     },
-    async () => {
-      const state = runtime.getLiveState();
+    async (_args, extra) => {
+      const state = runtime.getLiveState({ viewer: requestConversation(extra) });
       return toolOk("ok", state);
     }
   );
@@ -704,9 +723,9 @@ export function createAntiFugatoServer(options = {}) {
       },
       _meta: APP_ONLY_META
     },
-    async args => {
+    async (args, extra) => {
       try {
-        const res = await runtime.answerQuestion(args);
+        const res = await runtime.answerQuestion(withConversation(args, extra));
         return toolOk("answered", res);
       } catch (err) {
         return toolErr(err);
@@ -725,9 +744,9 @@ export function createAntiFugatoServer(options = {}) {
       },
       _meta: APP_ONLY_META
     },
-    async args => {
+    async (args, extra) => {
       try {
-        const res = await runtime.steerJob(args);
+        const res = await runtime.steerJob(withConversation(args, extra));
         return toolOk("steered", res);
       } catch (err) {
         return toolErr(err);
@@ -746,9 +765,9 @@ export function createAntiFugatoServer(options = {}) {
       },
       _meta: APP_ONLY_META
     },
-    async args => {
+    async (args, extra) => {
       try {
-        const res = await runtime.continueTask(args);
+        const res = await runtime.continueTask(withConversation(args, extra));
         return toolOk("continued", res);
       } catch (err) {
         return toolErr(err);
@@ -766,9 +785,9 @@ export function createAntiFugatoServer(options = {}) {
       },
       _meta: APP_ONLY_META
     },
-    async args => {
+    async (args, extra) => {
       try {
-        const res = await runtime.cancelJob(args);
+        const res = await runtime.cancelJob(withConversation(args, extra));
         return toolOk("cancelled", res);
       } catch (err) {
         return toolErr(err);

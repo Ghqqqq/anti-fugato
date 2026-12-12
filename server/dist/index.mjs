@@ -3259,8 +3259,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path9) {
-      let input = path9;
+    function removeDotSegments(path10) {
+      let input = path10;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -3334,11 +3334,11 @@ var require_utils = __commonJS({
       }
       return output.join("");
     }
-    function removeDotSegmentsRelative(path9) {
-      if (path9 === "" || path9[0] === "/") {
-        return removeDotSegments(path9);
+    function removeDotSegmentsRelative(path10) {
+      if (path10 === "" || path10[0] === "/") {
+        return removeDotSegments(path10);
       }
-      const segments = path9.split("/");
+      const segments = path10.split("/");
       const last = segments.length - 1;
       const output = [];
       let trailingDirectory = false;
@@ -3701,8 +3701,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path9 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path9 && path9 !== "/" ? path9 : void 0;
+        const path10 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path10 && path10 !== "/" ? path10 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -7254,7 +7254,7 @@ var require_dist = __commonJS({
 
 // server/index.mjs
 import fs8 from "node:fs";
-import path8 from "node:path";
+import path9 from "node:path";
 import process7 from "node:process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
@@ -7736,8 +7736,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path9, errorMaps, issueData } = params;
-  const fullPath = [...path9, ...issueData.path || []];
+  const { data, path: path10, errorMaps, issueData } = params;
+  const fullPath = [...path10, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -7853,11 +7853,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path9, key) {
+  constructor(parent, value, path10, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path9;
+    this._path = path10;
     this._key = key;
   }
   get path() {
@@ -11495,10 +11495,10 @@ function assignProp(target, prop, value) {
     configurable: true
   });
 }
-function getElementAtPath(obj, path9) {
-  if (!path9)
+function getElementAtPath(obj, path10) {
+  if (!path10)
     return obj;
-  return path9.reduce((acc, key) => acc?.[key], obj);
+  return path10.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -11818,11 +11818,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path9, issues) {
+function prefixIssues(path10, issues) {
   return issues.map((iss) => {
     var _a;
     (_a = iss).path ?? (_a.path = []);
-    iss.path.unshift(path9);
+    iss.path.unshift(path10);
     return iss;
   });
 }
@@ -15235,11 +15235,11 @@ function normalizeObjectSchema(schema) {
   }
   return void 0;
 }
-function getDotPath(path9) {
-  if (path9.length === 0) {
+function getDotPath(path10) {
+  if (path10.length === 0) {
     return "object root";
   }
-  return path9.reduce((acc, seg, index) => {
+  return path10.reduce((acc, seg, index) => {
     if (index === 0) {
       return String(seg);
     }
@@ -21573,7 +21573,7 @@ import { EventEmitter } from "node:events";
 import fs7 from "node:fs";
 import net from "node:net";
 import os2 from "node:os";
-import path6 from "node:path";
+import path7 from "node:path";
 import { performance as performance3 } from "node:perf_hooks";
 import process6 from "node:process";
 import { fileURLToPath } from "node:url";
@@ -21874,10 +21874,308 @@ ${this.stderr.slice(-MAX_STDERR_BYTES)}`;
   }
 };
 
+// server/lib/conversation.mjs
+import path3 from "node:path";
+
+// server/lib/state-store.mjs
+import fs3 from "node:fs";
+import path2 from "node:path";
+import crypto from "node:crypto";
+import { performance } from "node:perf_hooks";
+import process4 from "node:process";
+var MAX_INDEX_JOBS = 200;
+var MAX_ACTIVITY_ENTRIES = 500;
+var MAX_JOURNAL_ENTRIES = 100;
+function ensureDir(dirPath) {
+  fs3.mkdirSync(dirPath, { recursive: true });
+}
+function atomicWriteJson(filePath, data) {
+  ensureDir(path2.dirname(filePath));
+  const tmpPath = `${filePath}.tmp.${process4.pid}.${crypto.randomBytes(4).toString("hex")}`;
+  fs3.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
+`, { encoding: "utf8", mode: 384 });
+  fs3.renameSync(tmpPath, filePath);
+}
+var LOCK_STALE_MS = 1e4;
+var LOCK_WAIT_MS = 2e3;
+var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["completed", "failed", "cancelled"]);
+var sleepCell = new Int32Array(new SharedArrayBuffer(4));
+var heldLocks = /* @__PURE__ */ new Set();
+function sleepSync(ms) {
+  Atomics.wait(sleepCell, 0, 0, ms);
+}
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process4.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+function lockAbandoned(lockPath, stat) {
+  let holder = NaN;
+  try {
+    holder = Number.parseInt(fs3.readFileSync(lockPath, "utf8"), 10);
+  } catch {
+  }
+  if (Number.isInteger(holder) && holder > 0) return !pidAlive(holder) || Date.now() - stat.mtimeMs > LOCK_STALE_MS * 6;
+  return Date.now() - stat.mtimeMs > LOCK_STALE_MS;
+}
+function withFileLock(lockPath, fn, { waitMs = LOCK_WAIT_MS } = {}) {
+  if (heldLocks.has(lockPath)) return fn();
+  ensureDir(path2.dirname(lockPath));
+  const deadline = performance.now() + waitMs;
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = fs3.openSync(lockPath, "wx", 384);
+      fs3.writeSync(fd, `${process4.pid}
+`);
+    } catch (err) {
+      if (fd !== null || err?.code !== "EEXIST") break;
+      let stat = null;
+      try {
+        stat = fs3.statSync(lockPath);
+      } catch {
+        continue;
+      }
+      if (lockAbandoned(lockPath, stat)) {
+        try {
+          if (fs3.statSync(lockPath).ino === stat.ino) fs3.rmSync(lockPath, { force: true });
+        } catch {
+        }
+        continue;
+      }
+      if (performance.now() >= deadline) break;
+      sleepSync(5 + Math.floor(Math.random() * 20));
+    }
+  }
+  if (fd !== null) heldLocks.add(lockPath);
+  try {
+    return fn();
+  } finally {
+    if (fd !== null) {
+      heldLocks.delete(lockPath);
+      try {
+        const mine = fs3.fstatSync(fd).ino;
+        fs3.closeSync(fd);
+        if (fs3.statSync(lockPath).ino === mine) fs3.rmSync(lockPath, { force: true });
+      } catch {
+      }
+    }
+  }
+}
+function safeReadJson(filePath, fallback = null) {
+  try {
+    const raw = fs3.readFileSync(filePath, "utf8");
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+function summarizeJobForIndex(job) {
+  return {
+    id: job.id,
+    workerName: job.workerName,
+    kind: job.kind ?? "task",
+    status: job.status,
+    role: job.role ?? null,
+    model: job.model ?? null,
+    effort: job.effort ?? null,
+    sandbox: job.sandbox ?? null,
+    cwd: job.cwd ?? null,
+    conversation: job.conversation ?? null,
+    conversationRoots: job.conversationRoots ?? [],
+    owner: job.owner ? { instanceId: job.owner.instanceId, pid: job.owner.pid } : null,
+    threadId: job.threadId ?? null,
+    turnId: job.turnId ?? null,
+    turnCount: job.turnCount ?? 1,
+    summary: job.summary ?? null,
+    error: job.error ?? null,
+    startedAt: job.startedAt,
+    updatedAt: job.updatedAt,
+    completedAt: job.completedAt ?? null,
+    reportDeliveredAt: job.reportDeliveredAt ?? null,
+    endingNoticedAt: job.endingNoticedAt ?? null,
+    hasPendingQuestion: Boolean(job.pendingQuestion),
+    pendingQuestion: job.pendingQuestion ? {
+      id: job.pendingQuestion.id,
+      kind: job.pendingQuestion.kind,
+      question: job.pendingQuestion.question,
+      options: job.pendingQuestion.options ?? null,
+      createdAt: job.pendingQuestion.createdAt,
+      expiresAt: job.pendingQuestion.expiresAt
+    } : null,
+    commandCount: Array.isArray(job.commandsRan) ? job.commandsRan.length : 0,
+    touchedFileCount: Array.isArray(job.touchedFiles) ? job.touchedFiles.length : 0,
+    usage: job.usage ?? null
+  };
+}
+var StateStore = class {
+  constructor(dataDir) {
+    this.dataDir = path2.resolve(dataDir);
+    this.jobsDir = path2.join(this.dataDir, "jobs");
+    this.indexPath = path2.join(this.dataDir, "index.json");
+    this.journalPath = path2.join(this.dataDir, "journal.json");
+    this.indexLockPath = path2.join(this.dataDir, "index.lock");
+    this.journalLockPath = path2.join(this.dataDir, "journal.lock");
+    ensureDir(this.jobsDir);
+  }
+  jobPath(jobId) {
+    const safeId = String(jobId).replace(/[^A-Za-z0-9._-]/g, "");
+    if (!safeId || safeId !== jobId) {
+      throw new Error(`Invalid jobId: ${jobId}`);
+    }
+    return path2.join(this.jobsDir, `${safeId}.json`);
+  }
+  jobLockPath(jobId) {
+    return `${this.jobPath(jobId)}.lock`;
+  }
+  saveJob(job) {
+    const trimmed = {
+      ...job,
+      activity: Array.isArray(job.activity) ? job.activity.slice(-MAX_ACTIVITY_ENTRIES) : []
+    };
+    withFileLock(this.jobLockPath(job.id), () => atomicWriteJson(this.jobPath(job.id), trimmed));
+    this._updateIndexWith(trimmed);
+    return trimmed;
+  }
+  /**
+   * Read-modify-write of one job against its current file, under the job's lock.
+   * `mutate(job)` changes the fresh copy in place, or returns false to leave it alone.
+   * Returns the saved job, the unchanged fresh job, or null when it does not exist.
+   */
+  updateJob(jobId, mutate) {
+    return withFileLock(this.jobLockPath(jobId), () => {
+      const fresh = this.loadJob(jobId);
+      if (!fresh) return null;
+      if (mutate(fresh) === false) return fresh;
+      return this.saveJob(fresh);
+    });
+  }
+  loadJob(jobId) {
+    try {
+      return safeReadJson(this.jobPath(jobId), null);
+    } catch {
+      return null;
+    }
+  }
+  listIndex() {
+    const data = safeReadJson(this.indexPath, { version: 1, jobs: [] });
+    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+    return jobs.map((job) => ({ conversation: null, conversationRoots: [], ...job }));
+  }
+  /** Only while the job is still finished: a newer turn may have started since it was read. */
+  markDelivered(jobId, timestamp = (/* @__PURE__ */ new Date()).toISOString()) {
+    return this.updateJob(jobId, (job) => {
+      if (!TERMINAL_STATUSES.has(job.status) || job.reportDeliveredAt) return false;
+      job.reportDeliveredAt = timestamp;
+    });
+  }
+  markEndingNoticed(jobId, timestamp = (/* @__PURE__ */ new Date()).toISOString()) {
+    return this.updateJob(jobId, (job) => {
+      if (!TERMINAL_STATUSES.has(job.status) || job.endingNoticedAt) return false;
+      job.endingNoticedAt = timestamp;
+    });
+  }
+  _updateIndexWith(job) {
+    withFileLock(this.indexLockPath, () => this._updateIndexUnlocked(job));
+  }
+  _updateIndexUnlocked(job) {
+    const existing = this.listIndex();
+    const summary = summarizeJobForIndex(job);
+    const filtered = existing.filter((entry) => entry && entry.id !== job.id);
+    filtered.unshift(summary);
+    const active = filtered.filter((j) => j.status === "running" || j.status === "queued" || j.status === "needs_answer");
+    const inactive = filtered.filter((j) => j.status !== "running" && j.status !== "queued" && j.status !== "needs_answer").sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
+    const kept = [...active, ...inactive].slice(0, MAX_INDEX_JOBS);
+    atomicWriteJson(this.indexPath, {
+      version: 1,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      jobs: kept
+    });
+  }
+  // Lightweight Run Journal (survives conversation compaction)
+  getJournal(cwd = null) {
+    const data = safeReadJson(this.journalPath, { version: 1, entries: [] });
+    const entries = Array.isArray(data?.entries) ? data.entries.map((entry) => ({ conversation: null, ...entry })) : [];
+    if (!cwd) return entries;
+    const norm = path2.resolve(cwd);
+    return entries.filter((e) => !e.cwd || path2.resolve(e.cwd) === norm);
+  }
+  appendJournalEntry(entry) {
+    return withFileLock(this.journalLockPath, () => this._appendJournalUnlocked(entry));
+  }
+  _appendJournalUnlocked(entry) {
+    const data = safeReadJson(this.journalPath, { version: 1, entries: [] });
+    const entries = Array.isArray(data?.entries) ? data.entries : [];
+    const record2 = {
+      id: entry.id || `jr_${crypto.randomBytes(4).toString("hex")}`,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      cwd: entry.cwd ? path2.resolve(entry.cwd) : null,
+      conversation: entry.conversation ?? null,
+      type: entry.type || "note",
+      // goal | verdict | decision | note
+      title: String(entry.title || "").slice(0, 200),
+      body: String(entry.body || "").slice(0, 8e3),
+      jobIds: Array.isArray(entry.jobIds) ? entry.jobIds.slice(0, 20) : [],
+      verdict: entry.verdict ?? null
+      // accepted | reworked | rejected | pending
+    };
+    entries.unshift(record2);
+    atomicWriteJson(this.journalPath, {
+      version: 1,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      entries: entries.slice(0, MAX_JOURNAL_ENTRIES)
+    });
+    return record2;
+  }
+};
+
+// server/lib/conversation.mjs
+var META_KEYS = Object.freeze({
+  conversation: "antigravity.google/conversation_id",
+  root: "antigravity.google/root_conversation_id",
+  parent: "antigravity.google/parent_conversation_id",
+  agentName: "antigravity.google/agent_name"
+});
+var VALID_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+var MAX_ROOTS = 8;
+function cleanId(value) {
+  return typeof value === "string" && VALID_ID.test(value) ? value : null;
+}
+function cleanName(value) {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, 80) : null;
+}
+function linksPath(dataDir) {
+  return path3.join(path3.resolve(dataDir), "conversations.json");
+}
+function lookupRoot(dataDir, conversationId) {
+  if (!dataDir || !cleanId(conversationId)) return null;
+  const data = safeReadJson(linksPath(dataDir), null);
+  const links = data?.links && typeof data.links === "object" ? data.links : {};
+  return Object.prototype.hasOwnProperty.call(links, conversationId) ? cleanId(links[conversationId]?.rootId) : null;
+}
+function conversationFromMeta(meta, dataDir = null) {
+  const m = meta && typeof meta === "object" ? meta : {};
+  const id = cleanId(m[META_KEYS.conversation]);
+  if (!id) return null;
+  const rootId = cleanId(m[META_KEYS.root]) || lookupRoot(dataDir, id) || id;
+  return { id, rootId, parentId: cleanId(m[META_KEYS.parent]), agentName: cleanName(m[META_KEYS.agentName]) };
+}
+function storedConversation(conv) {
+  return conv?.id && conv?.rootId ? { id: conv.id, rootId: conv.rootId } : null;
+}
+function withRoot(roots, rootId) {
+  const all = [cleanId(rootId), ...(Array.isArray(roots) ? roots : []).map(cleanId)].filter(Boolean);
+  return [...new Set(all)].slice(0, MAX_ROOTS);
+}
+
 // server/lib/forum.mjs
 import crypto2 from "node:crypto";
 import fs4 from "node:fs";
-import path3 from "node:path";
+import path4 from "node:path";
 
 // server/lib/report.mjs
 var MAX_SUMMARY_CHARS = 8e3;
@@ -22160,258 +22458,6 @@ function buildMemberSystemInstructions(roomId, member) {
   ].filter(Boolean).join("\n\n");
 }
 
-// server/lib/state-store.mjs
-import fs3 from "node:fs";
-import path2 from "node:path";
-import crypto from "node:crypto";
-import { performance } from "node:perf_hooks";
-import process4 from "node:process";
-var MAX_INDEX_JOBS = 200;
-var MAX_ACTIVITY_ENTRIES = 500;
-var MAX_JOURNAL_ENTRIES = 100;
-function ensureDir(dirPath) {
-  fs3.mkdirSync(dirPath, { recursive: true });
-}
-function atomicWriteJson(filePath, data) {
-  ensureDir(path2.dirname(filePath));
-  const tmpPath = `${filePath}.tmp.${process4.pid}.${crypto.randomBytes(4).toString("hex")}`;
-  fs3.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
-`, { encoding: "utf8", mode: 384 });
-  fs3.renameSync(tmpPath, filePath);
-}
-var LOCK_STALE_MS = 1e4;
-var LOCK_WAIT_MS = 2e3;
-var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["completed", "failed", "cancelled"]);
-var sleepCell = new Int32Array(new SharedArrayBuffer(4));
-var heldLocks = /* @__PURE__ */ new Set();
-function sleepSync(ms) {
-  Atomics.wait(sleepCell, 0, 0, ms);
-}
-function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process4.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === "EPERM";
-  }
-}
-function lockAbandoned(lockPath, stat) {
-  let holder = NaN;
-  try {
-    holder = Number.parseInt(fs3.readFileSync(lockPath, "utf8"), 10);
-  } catch {
-  }
-  if (Number.isInteger(holder) && holder > 0) return !pidAlive(holder) || Date.now() - stat.mtimeMs > LOCK_STALE_MS * 6;
-  return Date.now() - stat.mtimeMs > LOCK_STALE_MS;
-}
-function withFileLock(lockPath, fn, { waitMs = LOCK_WAIT_MS } = {}) {
-  if (heldLocks.has(lockPath)) return fn();
-  ensureDir(path2.dirname(lockPath));
-  const deadline = performance.now() + waitMs;
-  let fd = null;
-  while (fd === null) {
-    try {
-      fd = fs3.openSync(lockPath, "wx", 384);
-      fs3.writeSync(fd, `${process4.pid}
-`);
-    } catch (err) {
-      if (fd !== null || err?.code !== "EEXIST") break;
-      let stat = null;
-      try {
-        stat = fs3.statSync(lockPath);
-      } catch {
-        continue;
-      }
-      if (lockAbandoned(lockPath, stat)) {
-        try {
-          if (fs3.statSync(lockPath).ino === stat.ino) fs3.rmSync(lockPath, { force: true });
-        } catch {
-        }
-        continue;
-      }
-      if (performance.now() >= deadline) break;
-      sleepSync(5 + Math.floor(Math.random() * 20));
-    }
-  }
-  if (fd !== null) heldLocks.add(lockPath);
-  try {
-    return fn();
-  } finally {
-    if (fd !== null) {
-      heldLocks.delete(lockPath);
-      try {
-        const mine = fs3.fstatSync(fd).ino;
-        fs3.closeSync(fd);
-        if (fs3.statSync(lockPath).ino === mine) fs3.rmSync(lockPath, { force: true });
-      } catch {
-      }
-    }
-  }
-}
-function safeReadJson(filePath, fallback = null) {
-  try {
-    const raw = fs3.readFileSync(filePath, "utf8");
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
-}
-function summarizeJobForIndex(job) {
-  return {
-    id: job.id,
-    workerName: job.workerName,
-    kind: job.kind ?? "task",
-    status: job.status,
-    role: job.role ?? null,
-    model: job.model ?? null,
-    effort: job.effort ?? null,
-    sandbox: job.sandbox ?? null,
-    cwd: job.cwd ?? null,
-    owner: job.owner ? { instanceId: job.owner.instanceId, pid: job.owner.pid } : null,
-    threadId: job.threadId ?? null,
-    turnId: job.turnId ?? null,
-    turnCount: job.turnCount ?? 1,
-    summary: job.summary ?? null,
-    error: job.error ?? null,
-    startedAt: job.startedAt,
-    updatedAt: job.updatedAt,
-    completedAt: job.completedAt ?? null,
-    reportDeliveredAt: job.reportDeliveredAt ?? null,
-    endingNoticedAt: job.endingNoticedAt ?? null,
-    hasPendingQuestion: Boolean(job.pendingQuestion),
-    pendingQuestion: job.pendingQuestion ? {
-      id: job.pendingQuestion.id,
-      kind: job.pendingQuestion.kind,
-      question: job.pendingQuestion.question,
-      options: job.pendingQuestion.options ?? null,
-      createdAt: job.pendingQuestion.createdAt,
-      expiresAt: job.pendingQuestion.expiresAt
-    } : null,
-    commandCount: Array.isArray(job.commandsRan) ? job.commandsRan.length : 0,
-    touchedFileCount: Array.isArray(job.touchedFiles) ? job.touchedFiles.length : 0,
-    usage: job.usage ?? null
-  };
-}
-var StateStore = class {
-  constructor(dataDir) {
-    this.dataDir = path2.resolve(dataDir);
-    this.jobsDir = path2.join(this.dataDir, "jobs");
-    this.indexPath = path2.join(this.dataDir, "index.json");
-    this.journalPath = path2.join(this.dataDir, "journal.json");
-    this.indexLockPath = path2.join(this.dataDir, "index.lock");
-    this.journalLockPath = path2.join(this.dataDir, "journal.lock");
-    ensureDir(this.jobsDir);
-  }
-  jobPath(jobId) {
-    const safeId = String(jobId).replace(/[^A-Za-z0-9._-]/g, "");
-    if (!safeId || safeId !== jobId) {
-      throw new Error(`Invalid jobId: ${jobId}`);
-    }
-    return path2.join(this.jobsDir, `${safeId}.json`);
-  }
-  jobLockPath(jobId) {
-    return `${this.jobPath(jobId)}.lock`;
-  }
-  saveJob(job) {
-    const trimmed = {
-      ...job,
-      activity: Array.isArray(job.activity) ? job.activity.slice(-MAX_ACTIVITY_ENTRIES) : []
-    };
-    withFileLock(this.jobLockPath(job.id), () => atomicWriteJson(this.jobPath(job.id), trimmed));
-    this._updateIndexWith(trimmed);
-    return trimmed;
-  }
-  /**
-   * Read-modify-write of one job against its current file, under the job's lock.
-   * `mutate(job)` changes the fresh copy in place, or returns false to leave it alone.
-   * Returns the saved job, the unchanged fresh job, or null when it does not exist.
-   */
-  updateJob(jobId, mutate) {
-    return withFileLock(this.jobLockPath(jobId), () => {
-      const fresh = this.loadJob(jobId);
-      if (!fresh) return null;
-      if (mutate(fresh) === false) return fresh;
-      return this.saveJob(fresh);
-    });
-  }
-  loadJob(jobId) {
-    try {
-      return safeReadJson(this.jobPath(jobId), null);
-    } catch {
-      return null;
-    }
-  }
-  listIndex() {
-    const data = safeReadJson(this.indexPath, { version: 1, jobs: [] });
-    return Array.isArray(data?.jobs) ? data.jobs : [];
-  }
-  /** Only while the job is still finished: a newer turn may have started since it was read. */
-  markDelivered(jobId, timestamp = (/* @__PURE__ */ new Date()).toISOString()) {
-    return this.updateJob(jobId, (job) => {
-      if (!TERMINAL_STATUSES.has(job.status) || job.reportDeliveredAt) return false;
-      job.reportDeliveredAt = timestamp;
-    });
-  }
-  markEndingNoticed(jobId, timestamp = (/* @__PURE__ */ new Date()).toISOString()) {
-    return this.updateJob(jobId, (job) => {
-      if (!TERMINAL_STATUSES.has(job.status) || job.endingNoticedAt) return false;
-      job.endingNoticedAt = timestamp;
-    });
-  }
-  _updateIndexWith(job) {
-    withFileLock(this.indexLockPath, () => this._updateIndexUnlocked(job));
-  }
-  _updateIndexUnlocked(job) {
-    const existing = this.listIndex();
-    const summary = summarizeJobForIndex(job);
-    const filtered = existing.filter((entry) => entry && entry.id !== job.id);
-    filtered.unshift(summary);
-    const active = filtered.filter((j) => j.status === "running" || j.status === "queued" || j.status === "needs_answer");
-    const inactive = filtered.filter((j) => j.status !== "running" && j.status !== "queued" && j.status !== "needs_answer").sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
-    const kept = [...active, ...inactive].slice(0, MAX_INDEX_JOBS);
-    atomicWriteJson(this.indexPath, {
-      version: 1,
-      updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
-      jobs: kept
-    });
-  }
-  // Lightweight Run Journal (survives conversation compaction)
-  getJournal(cwd = null) {
-    const data = safeReadJson(this.journalPath, { version: 1, entries: [] });
-    const entries = Array.isArray(data?.entries) ? data.entries : [];
-    if (!cwd) return entries;
-    const norm = path2.resolve(cwd);
-    return entries.filter((e) => !e.cwd || path2.resolve(e.cwd) === norm);
-  }
-  appendJournalEntry(entry) {
-    return withFileLock(this.journalLockPath, () => this._appendJournalUnlocked(entry));
-  }
-  _appendJournalUnlocked(entry) {
-    const data = safeReadJson(this.journalPath, { version: 1, entries: [] });
-    const entries = Array.isArray(data?.entries) ? data.entries : [];
-    const record2 = {
-      id: entry.id || `jr_${crypto.randomBytes(4).toString("hex")}`,
-      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
-      cwd: entry.cwd ? path2.resolve(entry.cwd) : null,
-      type: entry.type || "note",
-      // goal | verdict | decision | note
-      title: String(entry.title || "").slice(0, 200),
-      body: String(entry.body || "").slice(0, 8e3),
-      jobIds: Array.isArray(entry.jobIds) ? entry.jobIds.slice(0, 20) : [],
-      verdict: entry.verdict ?? null
-      // accepted | reworked | rejected | pending
-    };
-    entries.unshift(record2);
-    atomicWriteJson(this.journalPath, {
-      version: 1,
-      updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
-      entries: entries.slice(0, MAX_JOURNAL_ENTRIES)
-    });
-    return record2;
-  }
-};
-
 // server/lib/forum.mjs
 var EVENT_KINDS = Object.freeze([
   "idea",
@@ -22436,23 +22482,23 @@ function isValidRoomId(id) {
 }
 var ForumStore = class {
   constructor(dataDir) {
-    this.dataDir = path3.resolve(dataDir);
-    this.roomsDir = path3.join(this.dataDir, "roundtables");
+    this.dataDir = path4.resolve(dataDir);
+    this.roomsDir = path4.join(this.dataDir, "roundtables");
     ensureDir(this.roomsDir);
   }
   roomDir(roomId) {
     if (!isValidRoomId(roomId)) {
       throw new Error(`Invalid roundtable roomId: "${roomId}"`);
     }
-    return path3.join(this.roomsDir, roomId);
+    return path4.join(this.roomsDir, roomId);
   }
   roomMetaPath(roomId) {
-    return path3.join(this.roomDir(roomId), "room.json");
+    return path4.join(this.roomDir(roomId), "room.json");
   }
   roomEventsPath(roomId) {
-    return path3.join(this.roomDir(roomId), "events.jsonl");
+    return path4.join(this.roomDir(roomId), "events.jsonl");
   }
-  createRoom({ goal, cwd = null, intensity = "standard", roles = null, seats = null, title = null }) {
+  createRoom({ goal, cwd = null, intensity = "standard", roles = null, seats = null, title = null, conversation = null }) {
     if (typeof goal !== "string" || !goal.trim()) {
       throw new Error("Roundtable `goal` must be a non-empty string.");
     }
@@ -22482,7 +22528,8 @@ var ForumStore = class {
       roomId,
       title: title ? stripTerminalControl(title).slice(0, 140) : truncateText(goal.trim().split("\n")[0], 100),
       goal: stripTerminalControl(goal.trim()).slice(0, 1e4),
-      cwd: cwd ? path3.resolve(cwd) : null,
+      cwd: cwd ? path4.resolve(cwd) : null,
+      conversation: storedConversation(conversation),
       status: "open",
       // open | closed
       intensity: resolvedIntensity,
@@ -22514,13 +22561,13 @@ var ForumStore = class {
     } catch {
       return [];
     }
-    const normCwd = cwd ? path3.resolve(cwd) : null;
+    const normCwd = cwd ? path4.resolve(cwd) : null;
     const rooms = [];
     for (const ent of entries) {
       if (!ent.isDirectory() || !isValidRoomId(ent.name)) continue;
       const room = this.loadRoom(ent.name);
       if (!room) continue;
-      if (normCwd && room.cwd && path3.resolve(room.cwd) !== normCwd) continue;
+      if (normCwd && room.cwd && path4.resolve(room.cwd) !== normCwd) continue;
       rooms.push(room);
     }
     rooms.sort((a, b) => {
@@ -22565,7 +22612,7 @@ var ForumStore = class {
       return fn();
     }
     if (!fs4.existsSync(dir)) return fn();
-    return withFileLock(path3.join(dir, "room.lock"), fn);
+    return withFileLock(path4.join(dir, "room.lock"), fn);
   }
   linkMemberJob(roomId, memberName, jobId) {
     return this._withRoomLock(roomId, () => this._linkMemberJob(roomId, memberName, jobId));
@@ -22764,9 +22811,9 @@ var ForumStore = class {
    * Build rich room view for the Codex Live MCP App (includes timeline timestamps,
    * all posts, member statuses, and aggregated token counts from linked jobs).
    */
-  getLiveRooms(jobsById) {
-    const rooms = this.listRooms().slice(0, 12);
-    return rooms.map((room) => {
+  getLiveRooms(jobsById, rooms = this.listRooms(), scopedRooms = []) {
+    const visible = /* @__PURE__ */ new Set([...rooms.slice(0, 12), ...scopedRooms]);
+    return Array.from(visible, (room) => {
       const posts = this.readAllPosts(room.roomId);
       let totalTokens = 0;
       let activeSeats = 0;
@@ -22805,6 +22852,7 @@ var ForumStore = class {
         title: room.title,
         goal: room.goal,
         cwd: room.cwd,
+        conversation: room.conversation ?? null,
         status: room.status,
         intensity: room.intensity,
         createdAt: room.createdAt,
@@ -22855,7 +22903,7 @@ function formatForumReadText(result) {
 // server/lib/git-review.mjs
 import { execFileSync } from "node:child_process";
 import fs5 from "node:fs";
-import path4 from "node:path";
+import path5 from "node:path";
 var MAX_GIT_OUTPUT_BYTES = 4 * 1024 * 1024;
 var MAX_UNTRACKED_FILE_BYTES = 24 * 1024;
 var MAX_UNTRACKED_TOTAL_BYTES = 128 * 1024;
@@ -22988,7 +23036,7 @@ function buildAdversarialReviewPrompt(targetInfo, focus = "") {
           untrackedLines.push(`- ... (${paths.length - count} additional untracked files omitted; inspect directly if relevant)`);
           break;
         }
-        const abs = path4.join(repoRoot, rel);
+        const abs = path5.join(repoRoot, rel);
         try {
           const st = fs5.lstatSync(abs);
           if (st.isSymbolicLink()) {
@@ -23228,13 +23276,13 @@ function resolveDispatchProfile({ role, model, effort, sandbox, env = process.en
 // server/lib/instances.mjs
 import crypto3 from "node:crypto";
 import fs6 from "node:fs";
-import path5 from "node:path";
+import path6 from "node:path";
 import { performance as performance2 } from "node:perf_hooks";
 import process5 from "node:process";
 var HEARTBEAT_MS = 2e4;
 var OWNER_STALE_MS = 9e4;
 var PRUNE_AFTER_MS = 24 * 60 * 60 * 1e3;
-var VALID_ID = /^[a-f0-9]{8,32}$/;
+var VALID_ID2 = /^[a-f0-9]{8,32}$/;
 function pidAlive2(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -23246,7 +23294,7 @@ function pidAlive2(pid) {
 }
 var InstanceRegistry = class {
   constructor(dataDir, { heartbeatMs = HEARTBEAT_MS, staleMs = OWNER_STALE_MS, staleConfirmMs = 2 * HEARTBEAT_MS } = {}) {
-    this.dir = path5.join(path5.resolve(dataDir), "instances");
+    this.dir = path6.join(path6.resolve(dataDir), "instances");
     this.heartbeatMs = heartbeatMs;
     this.staleMs = staleMs;
     this.staleConfirmMs = staleConfirmMs;
@@ -23259,8 +23307,8 @@ var InstanceRegistry = class {
     this.timer = null;
   }
   file(instanceId) {
-    if (!VALID_ID.test(String(instanceId))) return null;
-    return path5.join(this.dir, `${instanceId}.json`);
+    if (!VALID_ID2.test(String(instanceId))) return null;
+    return path6.join(this.dir, `${instanceId}.json`);
   }
   start() {
     ensureDir(this.dir);
@@ -23319,7 +23367,7 @@ var InstanceRegistry = class {
     }
     for (const name of names) {
       if (!name.endsWith(".json")) continue;
-      const file = path5.join(this.dir, name);
+      const file = path6.join(this.dir, name);
       const rec = safeReadJson(file, null);
       const beatAt = Date.parse(rec?.heartbeatAt || "");
       const dead = !rec || !Number.isFinite(beatAt) || Date.now() - beatAt > PRUNE_AFTER_MS || !pidAlive2(rec.pid);
@@ -23363,11 +23411,34 @@ function summarizeCommand(cmd) {
 function nowIso2() {
   return (/* @__PURE__ */ new Date()).toISOString();
 }
+function turnConversation(conversation, roots = []) {
+  return {
+    conversation: storedConversation(conversation),
+    conversationRoots: withRoot(roots, conversation?.rootId)
+  };
+}
+function belongsTo(job, conversation) {
+  return Boolean(conversation?.rootId && job.conversationRoots?.includes(conversation.rootId));
+}
+function newestFirst(left, right) {
+  return String(right.updatedAt || "").localeCompare(String(left.updatedAt || ""));
+}
+function recentUnion(all, scoped, limit) {
+  return [.../* @__PURE__ */ new Set([...all.slice(0, limit), ...scoped.slice(0, limit)])];
+}
+function liveCounts(jobs, rooms) {
+  return {
+    running: jobs.filter((job) => job.status === "running" || job.status === "queued").length,
+    needsAnswer: jobs.filter((job) => job.status === "needs_answer").length,
+    openRooms: rooms.filter((room) => room.status === "open").length,
+    total: jobs.length
+  };
+}
 var CodexRuntime = class extends EventEmitter {
   constructor(options = {}) {
     super();
-    this.dataDir = path6.resolve(
-      options.dataDir || process6.env.ANTI_FUGATO_DATA_DIR || path6.join(os2.homedir(), ".gemini", "anti-fugato-data")
+    this.dataDir = path7.resolve(
+      options.dataDir || process6.env.ANTI_FUGATO_DATA_DIR || path7.join(os2.homedir(), ".gemini", "anti-fugato-data")
     );
     this.codexBin = options.codexBin || process6.env.ANTI_FUGATO_CODEX_BIN || "codex";
     this.codexArgs = options.codexArgs || ["app-server"];
@@ -23402,9 +23473,9 @@ var CodexRuntime = class extends EventEmitter {
     return this.ipcStarting;
   }
   async _startIpcServer() {
-    const sockDir = path6.join(os2.tmpdir(), "anti-fugato-ipc");
+    const sockDir = path7.join(os2.tmpdir(), "anti-fugato-ipc");
     fs7.mkdirSync(sockDir, { recursive: true, mode: 448 });
-    const sockPath = path6.join(sockDir, `af-${process6.pid}-${crypto4.randomBytes(4).toString("hex")}.sock`);
+    const sockPath = path7.join(sockDir, `af-${process6.pid}-${crypto4.randomBytes(4).toString("hex")}.sock`);
     try {
       fs7.unlinkSync(sockPath);
     } catch {
@@ -23992,7 +24063,7 @@ var CodexRuntime = class extends EventEmitter {
     this.pendingQuestionResolvers.delete(jobId);
     entry.reject(err);
   }
-  resolveJob(jobIdOrName) {
+  resolveJob(jobIdOrName, conversation = null) {
     const key = String(jobIdOrName ?? "").trim();
     if (!key) return null;
     const direct = this._getJob(key);
@@ -24004,7 +24075,9 @@ var CodexRuntime = class extends EventEmitter {
       const prev = newest.get(j.id);
       if (!prev || String(j.updatedAt || "") > String(prev.updatedAt || "")) newest.set(j.id, j);
     }
-    const matches = [...newest.values()].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    const matches = [...newest.values()].sort(
+      (left, right) => Number(belongsTo(right, conversation)) - Number(belongsTo(left, conversation)) || newestFirst(left, right)
+    );
     return matches.length > 0 ? this._getJob(matches[0].id) : null;
   }
   async listModels() {
@@ -24034,6 +24107,7 @@ var CodexRuntime = class extends EventEmitter {
     effort = null,
     sandbox = null,
     name = null,
+    conversation = null,
     developerInstructions = null,
     enableAskParent = true,
     roundtableRoomId = null,
@@ -24042,7 +24116,7 @@ var CodexRuntime = class extends EventEmitter {
     if (typeof prompt !== "string" || !prompt.trim()) {
       throw new Error("`prompt` must be a non-empty string.");
     }
-    const resolvedCwd = path6.resolve(cwd || process6.cwd());
+    const resolvedCwd = path7.resolve(cwd || process6.cwd());
     if (!fs7.existsSync(resolvedCwd)) {
       throw new Error(`Working directory does not exist: ${resolvedCwd}`);
     }
@@ -24078,6 +24152,7 @@ var CodexRuntime = class extends EventEmitter {
       id: jobId,
       workerName,
       owner: this.owner,
+      ...turnConversation(conversation),
       kind: roundtableBinding ? "roundtable" : "task",
       roundtable: roundtableBinding,
       status: "queued",
@@ -24159,11 +24234,11 @@ var CodexRuntime = class extends EventEmitter {
       throw err;
     }
   }
-  async continueTask({ jobId, prompt, model = null, effort = null, sandbox = null }) {
+  async continueTask({ jobId, prompt, model = null, effort = null, sandbox = null, conversation = null }) {
     if (typeof prompt !== "string" || !prompt.trim()) {
       throw new Error("`prompt` must be a non-empty string.");
     }
-    const found = this._settleForeign(this.resolveJob(jobId));
+    const found = this._settleForeign(this.resolveJob(jobId, conversation));
     if (!found) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
@@ -24184,6 +24259,7 @@ var CodexRuntime = class extends EventEmitter {
         return false;
       }
       previousOwner = fresh.owner?.instanceId ?? null;
+      if (conversation) Object.assign(fresh, turnConversation(conversation, fresh.conversationRoots));
       if (fresh._lastTotalUsage) {
         fresh._usageBaseline = { ...fresh._lastTotalUsage };
       }
@@ -24255,8 +24331,8 @@ var CodexRuntime = class extends EventEmitter {
       throw err;
     }
   }
-  async waitJob({ jobId, timeoutSec = DEFAULT_WAIT_SEC, includeDetails = false }) {
-    let job = this.resolveJob(jobId);
+  async waitJob({ jobId, timeoutSec = DEFAULT_WAIT_SEC, includeDetails = false, conversation = null }) {
+    let job = this.resolveJob(jobId, conversation);
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
@@ -24304,11 +24380,11 @@ var CodexRuntime = class extends EventEmitter {
     const fresh = this.store.markDelivered(job.id);
     job.reportDeliveredAt = fresh?.reportDeliveredAt || job.reportDeliveredAt || null;
   }
-  async steerJob({ jobId, message }) {
+  async steerJob({ jobId, message, conversation = null }) {
     if (typeof message !== "string" || !message.trim()) {
       throw new Error("`message` must be a non-empty string.");
     }
-    const job = this.resolveJob(jobId);
+    const job = this.resolveJob(jobId, conversation);
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
@@ -24346,11 +24422,11 @@ var CodexRuntime = class extends EventEmitter {
       status: job.status
     };
   }
-  async answerQuestion({ jobId, questionId, answer }) {
+  async answerQuestion({ jobId, questionId, answer, conversation = null }) {
     if (typeof answer !== "string" || !answer.trim()) {
       throw new Error("`answer` must be a non-empty string.");
     }
-    const job = this.resolveJob(jobId);
+    const job = this.resolveJob(jobId, conversation);
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
@@ -24403,9 +24479,10 @@ var CodexRuntime = class extends EventEmitter {
     focus = "",
     model = null,
     effort = null,
-    name = null
+    name = null,
+    conversation = null
   }) {
-    const resolvedCwd = path6.resolve(cwd || process6.cwd());
+    const resolvedCwd = path7.resolve(cwd || process6.cwd());
     const targetInfo = resolveReviewTarget(resolvedCwd, { scope, base, commit });
     const profile = resolveDispatchProfile({
       role: mode === "adversarial" ? "verify" : "review",
@@ -24417,6 +24494,7 @@ var CodexRuntime = class extends EventEmitter {
       const prompt = buildAdversarialReviewPrompt(targetInfo, focus);
       const report = await this.startTask({
         prompt,
+        conversation,
         cwd: targetInfo.repoRoot,
         role: null,
         model: profile.model,
@@ -24443,6 +24521,7 @@ var CodexRuntime = class extends EventEmitter {
       id: jobId,
       workerName,
       owner: this.owner,
+      ...turnConversation(conversation),
       kind: "review",
       status: "queued",
       role: "review",
@@ -24509,8 +24588,8 @@ var CodexRuntime = class extends EventEmitter {
       throw err;
     }
   }
-  async cancelJob({ jobId }) {
-    const job = this.resolveJob(jobId);
+  async cancelJob({ jobId, conversation = null }) {
+    const job = this.resolveJob(jobId, conversation);
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
@@ -24559,10 +24638,16 @@ var CodexRuntime = class extends EventEmitter {
       interruptSent
     };
   }
-  getStatus({ jobId = null, includeDetails = false, cwd = null } = {}) {
+  getStatus({
+    jobId = null,
+    includeDetails = false,
+    cwd = null,
+    conversation = null,
+    scope = conversation ? "conversation" : "all"
+  } = {}) {
     this._sweepOrphans();
     if (jobId) {
-      const job = this._settleForeign(this.resolveJob(jobId));
+      const job = this._settleForeign(this.resolveJob(jobId, conversation));
       if (!job) throw new Error(`Worker/job not found: ${jobId}`);
       this._markDelivered(job);
       return {
@@ -24571,10 +24656,13 @@ var CodexRuntime = class extends EventEmitter {
       };
     }
     const index = this.store.listIndex();
-    const normCwd = cwd ? path6.resolve(cwd) : null;
-    const filtered = normCwd ? index.filter((j) => !j.cwd || path6.resolve(j.cwd) === normCwd) : index;
+    const normCwd = cwd ? path7.resolve(cwd) : null;
+    const workspace = normCwd ? index.filter((j) => !j.cwd || path7.resolve(j.cwd) === normCwd) : index;
+    const filtered = scope === "conversation" ? workspace.filter((job) => belongsTo(job, conversation)) : workspace;
     return {
       mode: "list",
+      scope,
+      otherConversations: workspace.length - filtered.length,
       counts: {
         running: filtered.filter((j) => j.status === "running" || j.status === "queued").length,
         needsAnswer: filtered.filter((j) => j.status === "needs_answer").length,
@@ -24585,11 +24673,12 @@ var CodexRuntime = class extends EventEmitter {
       jobs: filtered.slice(0, 30)
     };
   }
-  getLiveState() {
+  getLiveState({ viewer = null } = {}) {
     this._sweepOrphans();
-    const index = this.store.listIndex();
-    const jobsById = /* @__PURE__ */ new Map();
-    const jobs = index.slice(0, 40).map((summary) => {
+    const index = this.store.listIndex().sort(newestFirst);
+    const scopedJobs = viewer ? index.filter((job) => belongsTo(job, viewer)) : [];
+    const jobsById = new Map(index.map((job) => [job.id, job]));
+    const jobs = recentUnion(index, scopedJobs, 40).map((summary) => {
       const full = this._getJob(summary.id);
       if (full) jobsById.set(full.id, full);
       if (!full) return summary;
@@ -24604,20 +24693,22 @@ var CodexRuntime = class extends EventEmitter {
         steers: (full.steers || []).slice(-20)
       };
     });
-    const rooms = this.forum.getLiveRooms(jobsById);
+    const roomIndex = this.forum.listRooms();
+    const scopedRooms = viewer ? roomIndex.filter((room) => room.conversation?.rootId === viewer.rootId) : [];
+    const rooms = this.forum.getLiveRooms(jobsById, roomIndex, scopedRooms);
+    const journal = this.store.getJournal();
+    const scopedIds = new Set(scopedJobs.map((job) => job.id));
+    const scopedJournal = viewer ? journal.filter((entry) => entry.conversation?.rootId === viewer.rootId || entry.jobIds?.some((id) => scopedIds.has(id))) : [];
     return {
       updatedAt: nowIso2(),
       dataDir: this.dataDir,
       instance: { instanceId: this.instanceId, pid: this.owner.pid },
-      counts: {
-        running: jobs.filter((j) => j.status === "running" || j.status === "queued").length,
-        needsAnswer: jobs.filter((j) => j.status === "needs_answer").length,
-        openRooms: rooms.filter((r) => r.status === "open").length,
-        total: jobs.length
-      },
+      viewer: viewer ? { conversationId: viewer.id, rootConversationId: viewer.rootId } : null,
+      counts: liveCounts(index, roomIndex),
+      scopedCounts: viewer ? liveCounts(scopedJobs, scopedRooms) : null,
       jobs,
       rooms,
-      journal: this.store.getJournal().slice(0, 25)
+      journal: recentUnion(journal, scopedJournal, 25)
     };
   }
   async shutdown() {
@@ -24644,13 +24735,13 @@ var CodexRuntime = class extends EventEmitter {
 };
 
 // server/lib/host-diagnostics.mjs
-import path7 from "node:path";
+import path8 from "node:path";
 var MAX_ENTRIES = 40;
 var MAX_DEPTH = 3;
 var IDENTIFIER = /^[A-Za-z0-9._:/@+#=-]{1,160}$/;
 var SENSITIVE_KEY = /token|secret|passw|cookie|auth|credential|api[-_]?key|private|signature/i;
 function diagnosticsPath(dataDir) {
-  return path7.join(path7.resolve(dataDir), "diagnostics", "host-metadata.json");
+  return path8.join(path8.resolve(dataDir), "diagnostics", "host-metadata.json");
 }
 function describe(value, depth = 0, key = "") {
   if (value === null || value === void 0) return value ?? null;
@@ -24732,7 +24823,7 @@ function parseCliArgs(argv) {
 }
 function readLiveAppHtml() {
   const overridePath = process7.env.ANTI_FUGATO_LIVE_HTML;
-  const target = overridePath ? path8.resolve(overridePath) : resolveLiveHtmlPath();
+  const target = overridePath ? path9.resolve(overridePath) : resolveLiveHtmlPath();
   if (fs8.existsSync(target)) {
     return fs8.readFileSync(target, "utf8");
   }
@@ -24743,6 +24834,9 @@ function toolOk(text, structuredContent = void 0) {
     content: [{ type: "text", text }],
     ...structuredContent !== void 0 ? { structuredContent } : {}
   };
+}
+function countLabel(count, noun) {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 function toolErr(err) {
   const message = err instanceof Error ? err.message : String(err);
@@ -24788,6 +24882,8 @@ function createAntiFugatoServer(options = {}) {
     { capabilities: { tools: {}, resources: {} } }
   );
   instrumentHostDiagnostics(server, runtime.dataDir);
+  const requestConversation = (extra) => conversationFromMeta(extra?._meta, runtime.dataDir);
+  const withConversation = (args, extra) => ({ ...args, conversation: requestConversation(extra) });
   server.registerResource(
     "codex-live-app",
     LIVE_APP_URI,
@@ -24831,9 +24927,9 @@ function createAntiFugatoServer(options = {}) {
         roundtableMember: external_exports.enum(PERSONA_IDS).optional().describe("Seated persona name in the bound Roundtable room (e.g., conjecturer, critic, improver, steward, integrator, calibrator).")
       }
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        let report = await runtime.startTask(args);
+        let report = await runtime.startTask(withConversation(args, extra));
         if (args.waitSec && args.waitSec > 0) {
           report = await runtime.waitJob({ jobId: report.jobId, timeoutSec: args.waitSec });
         }
@@ -24854,9 +24950,9 @@ function createAntiFugatoServer(options = {}) {
         includeDetails: external_exports.boolean().optional().describe("Include full command output snippets and extended activity log.")
       }
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        const report = await runtime.waitJob(args);
+        const report = await runtime.waitJob(withConversation(args, extra));
         return toolOk(formatReportText(report), report);
       } catch (err) {
         return toolErr(err);
@@ -24877,9 +24973,9 @@ function createAntiFugatoServer(options = {}) {
         waitSec: external_exports.number().min(0).max(120).optional().describe("Optional seconds to wait immediately after dispatching (default: 0).")
       }
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        let report = await runtime.continueTask(args);
+        let report = await runtime.continueTask(withConversation(args, extra));
         if (args.waitSec && args.waitSec > 0) {
           report = await runtime.waitJob({ jobId: report.jobId, timeoutSec: args.waitSec });
         }
@@ -24899,9 +24995,9 @@ function createAntiFugatoServer(options = {}) {
         message: external_exports.string().min(1).describe("Steering note or correction to inject into the active turn.")
       }
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        const res = await runtime.steerJob(args);
+        const res = await runtime.steerJob(withConversation(args, extra));
         return toolOk(
           `Steered **${res.worker}** (\`${res.jobId}\`, turn \`${res.turnId}\`) mid-turn.`,
           res
@@ -24923,9 +25019,9 @@ function createAntiFugatoServer(options = {}) {
         waitSec: external_exports.number().min(0).max(120).optional().describe("Optional seconds to keep waiting after delivering the answer (default: 0).")
       }
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        const res = await runtime.answerQuestion(args);
+        const res = await runtime.answerQuestion(withConversation(args, extra));
         if (args.waitSec && args.waitSec > 0) {
           const report = await runtime.waitJob({ jobId: res.jobId, timeoutSec: args.waitSec });
           return toolOk(formatReportText(report), report);
@@ -24957,9 +25053,9 @@ function createAntiFugatoServer(options = {}) {
         waitSec: external_exports.number().min(0).max(120).optional().describe("Optional seconds to wait immediately (default: 0).")
       }
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        let report = await runtime.startReview(args);
+        let report = await runtime.startReview(withConversation(args, extra));
         if (args.waitSec && args.waitSec > 0) {
           report = await runtime.waitJob({ jobId: report.jobId, timeoutSec: args.waitSec });
         }
@@ -24973,24 +25069,26 @@ function createAntiFugatoServer(options = {}) {
     "codex_status",
     {
       title: "Inspect Codex Worker Status & Evidence",
-      description: "List recent/active Codex workers or inspect one worker's full Evidence-First Report v2 (commandsRan, touchedFiles, pendingQuestion, summary, token usage).",
+      description: 'List recent/active Codex workers in this conversation (all workers when conversation metadata is unavailable). Use scope: "all" to include other and unknown conversations. Pass jobId to inspect one worker regardless of scope, with its full Evidence-First Report v2 (commandsRan, touchedFiles, pendingQuestion, summary, token usage).',
       inputSchema: {
         jobId: external_exports.string().optional().describe("Optional job ID, worker name, or thread ID to inspect in detail."),
+        scope: external_exports.enum(["conversation", "all"]).optional().describe("List workers for this root conversation or all conversations."),
         includeDetails: external_exports.boolean().optional().describe("Include command output snippets and extended activity log."),
         cwd: external_exports.string().optional().describe("Optional workspace filter when listing jobs.")
       }
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        const res = runtime.getStatus(args);
+        const res = runtime.getStatus(withConversation(args, extra));
         if (res.mode === "single") {
           return toolOk(formatReportText(res.report), res.report);
         }
         const lines = [
-          `Codex workers: ${res.counts.running} running, ${res.counts.needsAnswer} needs_answer, ${res.counts.completed} completed, ${res.counts.failed} failed, ${res.counts.cancelled} cancelled.`
+          `Codex workers: ${res.counts.running} running, ${res.counts.needsAnswer} needs_answer, ${res.counts.completed} completed, ${res.counts.failed} failed, ${res.counts.cancelled} cancelled.`,
+          `Scope: ${res.scope}. ${countLabel(res.otherConversations, "worker")} excluded by conversation.` + (res.scope === "conversation" ? ' Use scope: "all" to include other and unknown conversations.' : "")
         ];
         if (res.jobs.length === 0) {
-          lines.push("No Codex workers recorded yet.");
+          lines.push("No Codex workers in this scope.");
         } else {
           lines.push("");
           for (const j of res.jobs.slice(0, 15)) {
@@ -25015,9 +25113,9 @@ function createAntiFugatoServer(options = {}) {
         jobId: external_exports.string().min(1).describe("Job ID or worker name to cancel.")
       }
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        const res = await runtime.cancelJob(args);
+        const res = await runtime.cancelJob(withConversation(args, extra));
         return toolOk(
           `Worker **${res.worker}** (\`${res.jobId}\`) is \`${res.status}\`${res.interruptSent ? " (turn/interrupt confirmed)" : ""}.`,
           res
@@ -25066,13 +25164,16 @@ function createAntiFugatoServer(options = {}) {
         verdict: external_exports.enum(["accepted", "reworked", "rejected", "pending"]).optional().describe("Acceptance verdict when type=verdict.")
       }
     },
-    async (args) => {
+    async (args, extra) => {
       try {
         if (args.action === "add") {
           if (!args.title && !args.body) {
             throw new Error("Provide `title` or `body` when action=add.");
           }
-          const entry = runtime.store.appendJournalEntry(args);
+          const entry = runtime.store.appendJournalEntry({
+            ...args,
+            conversation: storedConversation(requestConversation(extra))
+          });
           return toolOk(`Recorded journal entry \`${entry.id}\` (${entry.type}): ${entry.title || entry.body.slice(0, 80)}`, entry);
         }
         const entries = runtime.store.getJournal(args.cwd || null).slice(0, 20);
@@ -25106,9 +25207,9 @@ function createAntiFugatoServer(options = {}) {
         seats: external_exports.record(external_exports.enum(PERSONA_IDS), external_exports.enum(["codex", "antigravity"])).optional().describe("Optional per-persona backend assignment (defaults to codex; assign 'antigravity' for Gemini subagent seats).")
       }
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        const room = runtime.forum.createRoom(args);
+        const room = runtime.forum.createRoom(withConversation(args, extra));
         const lines = [
           `Created Roundtable **\`${room.roomId}\`** (${room.intensity}) \u2014 ${room.title}`,
           "",
@@ -25241,12 +25342,14 @@ function createAntiFugatoServer(options = {}) {
         }
       }
     },
-    async (args) => {
-      const state = runtime.getLiveState();
-      const summary = `Codex Live opened (${state.counts.running} running, ${state.counts.needsAnswer} waiting for answer, ${state.counts.openRooms} open roundtables, ${state.counts.total} workers).`;
+    async (args, extra) => {
+      const viewer = requestConversation(extra);
+      const state = runtime.getLiveState({ viewer });
+      const scoped = state.scopedCounts;
+      const summary = scoped ? `Codex Live opened: this conversation has ${scoped.running} running, ${scoped.needsAnswer} waiting for an answer, ${countLabel(scoped.openRooms, "open roundtable")} (${countLabel(scoped.total, "worker")}); ${countLabel(state.counts.total - scoped.total, "more worker")} in other conversations.` : `Codex Live opened (${state.counts.running} running, ${state.counts.needsAnswer} waiting for answer, ${state.counts.openRooms} open roundtables, ${state.counts.total} workers).`;
       return toolOk(summary, {
         ...state,
-        focusJobId: args?.focusJobId ?? null,
+        focusJobId: runtime.resolveJob(args?.focusJobId, viewer)?.id ?? args?.focusJobId ?? null,
         focusRoomId: args?.focusRoomId ?? null
       });
     }
@@ -25260,8 +25363,8 @@ function createAntiFugatoServer(options = {}) {
       inputSchema: {},
       _meta: APP_ONLY_META
     },
-    async () => {
-      const state = runtime.getLiveState();
+    async (_args, extra) => {
+      const state = runtime.getLiveState({ viewer: requestConversation(extra) });
       return toolOk("ok", state);
     }
   );
@@ -25301,9 +25404,9 @@ function createAntiFugatoServer(options = {}) {
       },
       _meta: APP_ONLY_META
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        const res = await runtime.answerQuestion(args);
+        const res = await runtime.answerQuestion(withConversation(args, extra));
         return toolOk("answered", res);
       } catch (err) {
         return toolErr(err);
@@ -25321,9 +25424,9 @@ function createAntiFugatoServer(options = {}) {
       },
       _meta: APP_ONLY_META
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        const res = await runtime.steerJob(args);
+        const res = await runtime.steerJob(withConversation(args, extra));
         return toolOk("steered", res);
       } catch (err) {
         return toolErr(err);
@@ -25341,9 +25444,9 @@ function createAntiFugatoServer(options = {}) {
       },
       _meta: APP_ONLY_META
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        const res = await runtime.continueTask(args);
+        const res = await runtime.continueTask(withConversation(args, extra));
         return toolOk("continued", res);
       } catch (err) {
         return toolErr(err);
@@ -25360,9 +25463,9 @@ function createAntiFugatoServer(options = {}) {
       },
       _meta: APP_ONLY_META
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        const res = await runtime.cancelJob(args);
+        const res = await runtime.cancelJob(withConversation(args, extra));
         return toolOk("cancelled", res);
       } catch (err) {
         return toolErr(err);
@@ -25427,7 +25530,7 @@ function isDirectExecution() {
   try {
     return fs8.realpathSync(process7.argv[1]) === fs8.realpathSync(fileURLToPath2(import.meta.url));
   } catch {
-    return path8.resolve(process7.argv[1]) === fileURLToPath2(import.meta.url);
+    return path9.resolve(process7.argv[1]) === fileURLToPath2(import.meta.url);
   }
 }
 if (isDirectExecution()) {

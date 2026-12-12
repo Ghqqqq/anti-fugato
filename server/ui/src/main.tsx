@@ -1,11 +1,12 @@
 // Codex Live: the Anti-Fugato side pane for Antigravity.
 import { render } from "preact";
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { app, applyHostContext, callAction, openFile, pollState, reportHostContext } from "./bridge";
 import { splitChairPost } from "./format";
 import { Journal } from "./journal";
 import { Overview, summaryLine } from "./list";
 import { RoomDetail, type RoomActions } from "./room";
+import { scopeLive, type ScopeMode } from "./scope";
 import type { LiveJob, LiveRoom, LiveState, Selection } from "./types";
 import { Empty, Icon } from "./ui";
 import { WorkerDetail, type WorkerActions } from "./worker";
@@ -13,6 +14,7 @@ import { WorkerDetail, type WorkerActions } from "./worker";
 const WIDE_MIN = 720;
 const POLL_ACTIVE_MS = 1600;
 const POLL_IDLE_MS = 4000;
+const SCOPE_KEY = "anti-fugato.scope";
 
 type Toast = { id: number; text: string; tone: "info" | "ok" | "error" };
 
@@ -34,6 +36,17 @@ function pickDefault(s: LiveState): Selection {
 
 function Root() {
   const [live, setLive] = useState<LiveState | null>(null);
+  const [mode, setMode] = useState<ScopeMode>(() => {
+    try {
+      return localStorage.getItem(SCOPE_KEY) === "all" ? "all" : "conversation";
+    } catch {
+      return "conversation";
+    }
+  });
+  const scope = useMemo(() => live && scopeLive(live, mode), [live, mode]);
+  const view = scope?.view ?? null;
+  const scopedRoot = scope?.mode === "conversation" ? view?.viewer?.rootConversationId : null;
+  const previousRoot = useRef(scopedRoot);
   const [conn, setConn] = useState<"connecting" | "ok" | "lost" | "failed">("connecting");
   const [selection, setSelection] = useState<Selection>({ kind: "none" });
   const [busy, setBusy] = useState(false);
@@ -49,10 +62,20 @@ function Root() {
   const unmounted = useRef(false);
   const busyRef = useRef(false);
 
-  const applyFocus = useCallback((s: LiveState) => {
-    if (s.focusRoomId && (s.rooms || []).some(r => r.roomId === s.focusRoomId)) setSelection({ kind: "room", id: s.focusRoomId });
-    else if (s.focusJobId && s.jobs.some(j => j.id === s.focusJobId)) setSelection({ kind: "job", id: s.focusJobId });
+  const changeScope = useCallback((next: ScopeMode) => {
+    setMode(next);
+    try {
+      localStorage.setItem(SCOPE_KEY, next);
+    } catch {}
   }, []);
+
+  const applyFocus = useCallback((state: LiveState) => {
+    if (!state.focusRoomId && !state.focusJobId) return;
+    const target = state.rooms?.find(room => room.roomId === state.focusRoomId) ?? state.jobs.find(job => job.id === state.focusJobId);
+    if (!target) return;
+    if (!scopeLive(state, "conversation").isHere(target)) changeScope("all");
+    setSelection("roomId" in target ? { kind: "room", id: target.roomId } : { kind: "job", id: target.id });
+  }, [changeScope]);
 
   const accept = useCallback((s: LiveState) => {
     liveRef.current = s;
@@ -141,16 +164,17 @@ function Root() {
   }, []);
 
   // In a wide pane, always show something on the right.
-  useEffect(() => {
-    if (wide && live && selection.kind === "none") setSelection(pickDefault(live));
-  }, [wide, live, selection.kind]);
-
-  // Drop selections that disappeared from the state.
-  useEffect(() => {
-    if (!live) return;
-    if (selection.kind === "job" && !live.jobs.some(j => j.id === selection.id)) setSelection({ kind: "none" });
-    if (selection.kind === "room" && !(live.rooms || []).some(r => r.roomId === selection.id)) setSelection({ kind: "none" });
-  }, [live, selection]);
+  useLayoutEffect(() => {
+    if (!live || !view) return;
+    const scopeChanged = previousRoot.current !== scopedRoot;
+    previousRoot.current = scopedRoot;
+    const source = scopeChanged ? view : live;
+    if (selection.kind === "journal") return;
+    if (selection.kind === "job" && source.jobs.some(job => job.id === selection.id)) return;
+    if (selection.kind === "room" && source.rooms?.some(room => room.roomId === selection.id)) return;
+    if (wide && (view.jobs.length || view.rooms?.length)) setSelection(pickDefault(view));
+    else if (selection.kind !== "none") setSelection({ kind: "none" });
+  }, [wide, live, view, scopedRoot, selection]);
 
   useEffect(() => {
     if (!toast) return;
@@ -253,19 +277,19 @@ function Root() {
   } else if (selection.kind === "room" && room) {
     detail = <RoomDetail key={room.roomId} room={room} now={now} busy={busy} actions={roomActions} onBack={onBack} />;
   } else if (selection.kind === "journal") {
-    detail = <Journal entries={live?.journal || []} jobs={live?.jobs || []} now={now} onBack={onBack} onOpenWorker={id => setSelection({ kind: "job", id })} />;
+    detail = <Journal entries={view?.journal || []} jobs={view?.jobs || []} now={now} onBack={onBack} onOpenWorker={id => setSelection({ kind: "job", id })} />;
   }
 
-  const waitingCount = live?.jobs.filter(j => j.status === "needs_answer").length || 0;
+  const waiting = scope && (scope.elsewhereWaiting > 0 || scope.view.jobs.some(job => job.status === "needs_answer"));
   const journalOn = selection.kind === "journal";
 
   return (
     <div class="app" ref={rootRef} data-layout={wide ? "wide" : "narrow"} data-view={showDetail ? "detail" : "list"}>
       <header class="topbar">
         <div class="brand">
-          <span class="brand-mark" data-state={waitingCount ? "waiting" : isBusyState(live) ? "live" : "idle"} aria-hidden="true" />
+          <span class="brand-mark" data-state={waiting ? "waiting" : isBusyState(view) ? "live" : "idle"} aria-hidden="true" />
           <span class="brand-name">Codex Live</span>
-          <span class="brand-sub">{conn === "connecting" ? "Connecting…" : summaryLine(live)}</span>
+          <span class="brand-sub">{conn === "connecting" ? "Connecting…" : summaryLine(view)}</span>
         </div>
         <div class="topbar-actions">
           <button
@@ -274,7 +298,7 @@ function Root() {
             aria-pressed={journalOn}
             title="Journal"
             aria-label="Journal"
-            onClick={() => setSelection(journalOn ? (wide && live ? pickDefault(live) : { kind: "none" }) : { kind: "journal" })}
+            onClick={() => setSelection(journalOn ? (wide && view ? pickDefault(view) : { kind: "none" }) : { kind: "journal" })}
           >
             <Icon name="journal" />
           </button>
@@ -297,8 +321,8 @@ function Root() {
       <div class="body">
         {wide || !showDetail ? (
           <aside class="sidebar">
-            {live ? (
-              <Overview live={live} selection={selection} now={now} onSelect={setSelection} />
+            {scope ? (
+              <Overview scope={scope} onScope={changeScope} selection={selection} now={now} onSelect={setSelection} />
             ) : (
               <div class="loading" aria-busy="true">
                 <span class="skeleton" />

@@ -9,6 +9,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { CodexAppServerClient } from "./app-server-client.mjs";
+import { storedConversation, withRoot } from "./conversation.mjs";
 import { ForumStore, formatForumReadText } from "./forum.mjs";
 import { buildAdversarialReviewPrompt, resolveReviewTarget } from "./git-review.mjs";
 import { WorkerNameAllocator } from "./names.mjs";
@@ -56,6 +57,34 @@ function summarizeCommand(cmd) {
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+function turnConversation(conversation, roots = []) {
+  return {
+    conversation: storedConversation(conversation),
+    conversationRoots: withRoot(roots, conversation?.rootId)
+  };
+}
+
+function belongsTo(job, conversation) {
+  return Boolean(conversation?.rootId && job.conversationRoots?.includes(conversation.rootId));
+}
+
+function newestFirst(left, right) {
+  return String(right.updatedAt || "").localeCompare(String(left.updatedAt || ""));
+}
+
+function recentUnion(all, scoped, limit) {
+  return [...new Set([...all.slice(0, limit), ...scoped.slice(0, limit)])];
+}
+
+function liveCounts(jobs, rooms) {
+  return {
+    running: jobs.filter(job => job.status === "running" || job.status === "queued").length,
+    needsAnswer: jobs.filter(job => job.status === "needs_answer").length,
+    openRooms: rooms.filter(room => room.status === "open").length,
+    total: jobs.length
+  };
 }
 
 export class CodexRuntime extends EventEmitter {
@@ -757,13 +786,13 @@ export class CodexRuntime extends EventEmitter {
     entry.reject(err);
   }
 
-  resolveJob(jobIdOrName) {
+  resolveJob(jobIdOrName, conversation = null) {
     const key = String(jobIdOrName ?? "").trim();
     if (!key) return null;
     const direct = this._getJob(key);
     if (direct) return direct;
 
-    // Match by workerName (case-insensitive) or threadId, newest first, across processes
+    // Match by workerName (case-insensitive) or threadId across processes.
     const target = key.toLowerCase();
     const newest = new Map();
     for (const j of [...this.jobs.values(), ...this.store.listIndex()]) {
@@ -771,7 +800,9 @@ export class CodexRuntime extends EventEmitter {
       const prev = newest.get(j.id);
       if (!prev || String(j.updatedAt || "") > String(prev.updatedAt || "")) newest.set(j.id, j);
     }
-    const matches = [...newest.values()].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    const matches = [...newest.values()].sort((left, right) =>
+      Number(belongsTo(right, conversation)) - Number(belongsTo(left, conversation)) || newestFirst(left, right)
+    );
     return matches.length > 0 ? this._getJob(matches[0].id) : null;
   }
 
@@ -803,6 +834,7 @@ export class CodexRuntime extends EventEmitter {
     effort = null,
     sandbox = null,
     name = null,
+    conversation = null,
     developerInstructions = null,
     enableAskParent = true,
     roundtableRoomId = null,
@@ -852,6 +884,7 @@ export class CodexRuntime extends EventEmitter {
       id: jobId,
       workerName,
       owner: this.owner,
+      ...turnConversation(conversation),
       kind: roundtableBinding ? "roundtable" : "task",
       roundtable: roundtableBinding,
       status: "queued",
@@ -945,11 +978,11 @@ export class CodexRuntime extends EventEmitter {
     }
   }
 
-  async continueTask({ jobId, prompt, model = null, effort = null, sandbox = null }) {
+  async continueTask({ jobId, prompt, model = null, effort = null, sandbox = null, conversation = null }) {
     if (typeof prompt !== "string" || !prompt.trim()) {
       throw new Error("`prompt` must be a non-empty string.");
     }
-    const found = this._settleForeign(this.resolveJob(jobId));
+    const found = this._settleForeign(this.resolveJob(jobId, conversation));
     if (!found) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
@@ -975,6 +1008,7 @@ export class CodexRuntime extends EventEmitter {
         return false;
       }
       previousOwner = fresh.owner?.instanceId ?? null;
+      if (conversation) Object.assign(fresh, turnConversation(conversation, fresh.conversationRoots));
       // Snapshot previous cumulative token usage as baseline for this new turn
       if (fresh._lastTotalUsage) {
         fresh._usageBaseline = { ...fresh._lastTotalUsage };
@@ -1056,8 +1090,8 @@ export class CodexRuntime extends EventEmitter {
     }
   }
 
-  async waitJob({ jobId, timeoutSec = DEFAULT_WAIT_SEC, includeDetails = false }) {
-    let job = this.resolveJob(jobId);
+  async waitJob({ jobId, timeoutSec = DEFAULT_WAIT_SEC, includeDetails = false, conversation = null }) {
+    let job = this.resolveJob(jobId, conversation);
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
@@ -1119,11 +1153,11 @@ export class CodexRuntime extends EventEmitter {
     job.reportDeliveredAt = fresh?.reportDeliveredAt || job.reportDeliveredAt || null;
   }
 
-  async steerJob({ jobId, message }) {
+  async steerJob({ jobId, message, conversation = null }) {
     if (typeof message !== "string" || !message.trim()) {
       throw new Error("`message` must be a non-empty string.");
     }
-    const job = this.resolveJob(jobId);
+    const job = this.resolveJob(jobId, conversation);
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
@@ -1165,11 +1199,11 @@ export class CodexRuntime extends EventEmitter {
     };
   }
 
-  async answerQuestion({ jobId, questionId, answer }) {
+  async answerQuestion({ jobId, questionId, answer, conversation = null }) {
     if (typeof answer !== "string" || !answer.trim()) {
       throw new Error("`answer` must be a non-empty string.");
     }
-    const job = this.resolveJob(jobId);
+    const job = this.resolveJob(jobId, conversation);
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
@@ -1228,7 +1262,8 @@ export class CodexRuntime extends EventEmitter {
     focus = "",
     model = null,
     effort = null,
-    name = null
+    name = null,
+    conversation = null
   }) {
     const resolvedCwd = path.resolve(cwd || process.cwd());
     const targetInfo = resolveReviewTarget(resolvedCwd, { scope, base, commit });
@@ -1244,6 +1279,7 @@ export class CodexRuntime extends EventEmitter {
       const prompt = buildAdversarialReviewPrompt(targetInfo, focus);
       const report = await this.startTask({
         prompt,
+        conversation,
         cwd: targetInfo.repoRoot,
         role: null,
         model: profile.model,
@@ -1273,6 +1309,7 @@ export class CodexRuntime extends EventEmitter {
       id: jobId,
       workerName,
       owner: this.owner,
+      ...turnConversation(conversation),
       kind: "review",
       status: "queued",
       role: "review",
@@ -1344,8 +1381,8 @@ export class CodexRuntime extends EventEmitter {
     }
   }
 
-  async cancelJob({ jobId }) {
-    const job = this.resolveJob(jobId);
+  async cancelJob({ jobId, conversation = null }) {
+    const job = this.resolveJob(jobId, conversation);
     if (!job) {
       throw new Error(`Worker/job not found: ${jobId}`);
     }
@@ -1402,10 +1439,16 @@ export class CodexRuntime extends EventEmitter {
     };
   }
 
-  getStatus({ jobId = null, includeDetails = false, cwd = null } = {}) {
+  getStatus({
+    jobId = null,
+    includeDetails = false,
+    cwd = null,
+    conversation = null,
+    scope = conversation ? "conversation" : "all"
+  } = {}) {
     this._sweepOrphans();
     if (jobId) {
-      const job = this._settleForeign(this.resolveJob(jobId));
+      const job = this._settleForeign(this.resolveJob(jobId, conversation));
       if (!job) throw new Error(`Worker/job not found: ${jobId}`);
       this._markDelivered(job);
       return {
@@ -1416,9 +1459,12 @@ export class CodexRuntime extends EventEmitter {
 
     const index = this.store.listIndex();
     const normCwd = cwd ? path.resolve(cwd) : null;
-    const filtered = normCwd ? index.filter(j => !j.cwd || path.resolve(j.cwd) === normCwd) : index;
+    const workspace = normCwd ? index.filter(j => !j.cwd || path.resolve(j.cwd) === normCwd) : index;
+    const filtered = scope === "conversation" ? workspace.filter(job => belongsTo(job, conversation)) : workspace;
     return {
       mode: "list",
+      scope,
+      otherConversations: workspace.length - filtered.length,
       counts: {
         running: filtered.filter(j => j.status === "running" || j.status === "queued").length,
         needsAnswer: filtered.filter(j => j.status === "needs_answer").length,
@@ -1430,11 +1476,12 @@ export class CodexRuntime extends EventEmitter {
     };
   }
 
-  getLiveState() {
+  getLiveState({ viewer = null } = {}) {
     this._sweepOrphans();
-    const index = this.store.listIndex();
-    const jobsById = new Map();
-    const jobs = index.slice(0, 40).map(summary => {
+    const index = this.store.listIndex().sort(newestFirst);
+    const scopedJobs = viewer ? index.filter(job => belongsTo(job, viewer)) : [];
+    const jobsById = new Map(index.map(job => [job.id, job]));
+    const jobs = recentUnion(index, scopedJobs, 40).map(summary => {
       const full = this._getJob(summary.id);
       if (full) jobsById.set(full.id, full);
       if (!full) return summary;
@@ -1450,21 +1497,25 @@ export class CodexRuntime extends EventEmitter {
       };
     });
 
-    const rooms = this.forum.getLiveRooms(jobsById);
+    const roomIndex = this.forum.listRooms();
+    const scopedRooms = viewer ? roomIndex.filter(room => room.conversation?.rootId === viewer.rootId) : [];
+    const rooms = this.forum.getLiveRooms(jobsById, roomIndex, scopedRooms);
+    const journal = this.store.getJournal();
+    const scopedIds = new Set(scopedJobs.map(job => job.id));
+    const scopedJournal = viewer
+      ? journal.filter(entry => entry.conversation?.rootId === viewer.rootId || entry.jobIds?.some(id => scopedIds.has(id)))
+      : [];
 
     return {
       updatedAt: nowIso(),
       dataDir: this.dataDir,
       instance: { instanceId: this.instanceId, pid: this.owner.pid },
-      counts: {
-        running: jobs.filter(j => j.status === "running" || j.status === "queued").length,
-        needsAnswer: jobs.filter(j => j.status === "needs_answer").length,
-        openRooms: rooms.filter(r => r.status === "open").length,
-        total: jobs.length
-      },
+      viewer: viewer ? { conversationId: viewer.id, rootConversationId: viewer.rootId } : null,
+      counts: liveCounts(index, roomIndex),
+      scopedCounts: viewer ? liveCounts(scopedJobs, scopedRooms) : null,
       jobs,
       rooms,
-      journal: this.store.getJournal().slice(0, 25)
+      journal: recentUnion(journal, scopedJournal, 25)
     };
   }
 

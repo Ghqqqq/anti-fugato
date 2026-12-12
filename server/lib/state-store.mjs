@@ -128,6 +128,8 @@ export function summarizeJobForIndex(job) {
     effort: job.effort ?? null,
     sandbox: job.sandbox ?? null,
     cwd: job.cwd ?? null,
+    conversation: job.conversation ?? null,
+    conversationRoots: job.conversationRoots ?? [],
     owner: job.owner ? { instanceId: job.owner.instanceId, pid: job.owner.pid } : null,
     threadId: job.threadId ?? null,
     turnId: job.turnId ?? null,
@@ -213,7 +215,8 @@ export class StateStore {
 
   listIndex() {
     const data = safeReadJson(this.indexPath, { version: 1, jobs: [] });
-    return Array.isArray(data?.jobs) ? data.jobs : [];
+    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+    return jobs.map(job => ({ conversation: null, conversationRoots: [], ...job }));
   }
 
   /** Only while the job is still finished: a newer turn may have started since it was read. */
@@ -258,7 +261,7 @@ export class StateStore {
   // Lightweight Run Journal (survives conversation compaction)
   getJournal(cwd = null) {
     const data = safeReadJson(this.journalPath, { version: 1, entries: [] });
-    const entries = Array.isArray(data?.entries) ? data.entries : [];
+    const entries = Array.isArray(data?.entries) ? data.entries.map(entry => ({ conversation: null, ...entry })) : [];
     if (!cwd) return entries;
     const norm = path.resolve(cwd);
     return entries.filter(e => !e.cwd || path.resolve(e.cwd) === norm);
@@ -275,6 +278,7 @@ export class StateStore {
       id: entry.id || `jr_${crypto.randomBytes(4).toString("hex")}`,
       createdAt: new Date().toISOString(),
       cwd: entry.cwd ? path.resolve(entry.cwd) : null,
+      conversation: entry.conversation ?? null,
       type: entry.type || "note", // goal | verdict | decision | note
       title: String(entry.title || "").slice(0, 200),
       body: String(entry.body || "").slice(0, 8000),

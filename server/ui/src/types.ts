@@ -60,8 +60,15 @@ export interface ActivityEntry {
   summary: string;
 }
 
+interface Conversation {
+  id: string;
+  rootId: string;
+}
+
 export interface LiveJob {
   id: string;
+  conversation?: Conversation | null;
+  conversationRoots?: string[] | null;
   workerName: string;
   kind?: string;
   status: string;
@@ -127,6 +134,7 @@ export interface RoundtablePost {
 
 export interface LiveRoom {
   roomId: string;
+  conversation?: Conversation | null;
   title: string;
   goal: string;
   cwd?: string | null;
@@ -145,6 +153,7 @@ export interface LiveRoom {
 
 export interface JournalEntry {
   id: string;
+  conversation?: Conversation | null;
   createdAt: string;
   type: string;
   title: string;
@@ -155,6 +164,8 @@ export interface JournalEntry {
 
 export interface LiveState {
   updatedAt?: string;
+  viewer?: { conversationId: string; rootConversationId: string } | null;
+  scopedCounts?: { running: number; needsAnswer: number; openRooms: number; total: number } | null;
   focusJobId?: string | null;
   focusRoomId?: string | null;
   counts?: { running: number; needsAnswer: number; openRooms?: number; total: number };

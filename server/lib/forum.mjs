@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import { storedConversation } from "./conversation.mjs";
 import { stripTerminalControl, truncateText } from "./report.mjs";
 import { PERSONAS, resolveRoster } from "./roundtable-personas.mjs";
 import { atomicWriteJson, ensureDir, safeReadJson, withFileLock } from "./state-store.mjs";
@@ -54,7 +55,7 @@ export class ForumStore {
     return path.join(this.roomDir(roomId), "events.jsonl");
   }
 
-  createRoom({ goal, cwd = null, intensity = "standard", roles = null, seats = null, title = null }) {
+  createRoom({ goal, cwd = null, intensity = "standard", roles = null, seats = null, title = null, conversation = null }) {
     if (typeof goal !== "string" || !goal.trim()) {
       throw new Error("Roundtable `goal` must be a non-empty string.");
     }
@@ -89,6 +90,7 @@ export class ForumStore {
       title: title ? stripTerminalControl(title).slice(0, 140) : truncateText(goal.trim().split("\n")[0], 100),
       goal: stripTerminalControl(goal.trim()).slice(0, 10000),
       cwd: cwd ? path.resolve(cwd) : null,
+      conversation: storedConversation(conversation),
       status: "open", // open | closed
       intensity: resolvedIntensity,
       members,
@@ -415,9 +417,9 @@ export class ForumStore {
    * Build rich room view for the Codex Live MCP App (includes timeline timestamps,
    * all posts, member statuses, and aggregated token counts from linked jobs).
    */
-  getLiveRooms(jobsById) {
-    const rooms = this.listRooms().slice(0, 12);
-    return rooms.map(room => {
+  getLiveRooms(jobsById, rooms = this.listRooms(), scopedRooms = []) {
+    const visible = new Set([...rooms.slice(0, 12), ...scopedRooms]);
+    return Array.from(visible, room => {
       const posts = this.readAllPosts(room.roomId);
       let totalTokens = 0;
       let activeSeats = 0;
@@ -458,6 +460,7 @@ export class ForumStore {
         title: room.title,
         goal: room.goal,
         cwd: room.cwd,
+        conversation: room.conversation ?? null,
         status: room.status,
         intensity: room.intensity,
         createdAt: room.createdAt,

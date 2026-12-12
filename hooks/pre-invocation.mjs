@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { conversationFromHook, recordConversationLink, remindsConversation } from "../server/lib/conversation.mjs";
 import { describe, describeHookPayload, recordHostDiagnostic } from "../server/lib/host-diagnostics.mjs";
 import { InstanceRegistry } from "../server/lib/instances.mjs";
 import { StateStore, safeReadJson } from "../server/lib/state-store.mjs";
@@ -72,6 +73,11 @@ export async function runPreInvocationHook(rawStdin, env = process.env) {
     // diagnostics never block the reminders below
   }
 
+  const current = conversationFromHook(payload, dataDir);
+  if (current && current.id !== current.rootId && fs.existsSync(dataDir)) {
+    recordConversationLink(dataDir, current);
+  }
+
   const indexPath = path.join(dataDir, "index.json");
   if (!fs.existsSync(indexPath)) {
     return {};
@@ -83,7 +89,9 @@ export async function runPreInvocationHook(rawStdin, env = process.env) {
     return {};
   }
 
-  const scoped = jobs.filter(j => matchesWorkspace(j.cwd, payload.workspacePaths, payload.cwd));
+  const scoped = jobs.filter(
+    job => matchesWorkspace(job.cwd, payload.workspacePaths, payload.cwd) && remindsConversation(job.conversation, current)
+  );
   const now = Date.now();
   const notices = [];
 

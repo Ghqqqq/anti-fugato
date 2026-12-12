@@ -13,7 +13,7 @@ const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-ui-"));
 const outFile = path.join(outDir, "ui-logic.mjs");
 await build({
   stdin: {
-    contents: 'export * from "./timeline"; export * from "./format"; export * from "./markdown";',
+    contents: 'export * from "./timeline"; export * from "./format"; export * from "./markdown"; export * from "./scope";',
     resolveDir: uiSrc,
     loader: "ts"
   },
@@ -27,6 +27,94 @@ const ui = await import(pathToFileURL(outFile).href);
 test.after(() => fs.rmSync(outDir, { recursive: true, force: true }));
 
 const job = (over = {}) => ({ id: "j1", workerName: "Noether", status: "completed", activity: [], ...over });
+
+const viewer = { conversationId: "child", rootConversationId: "here" };
+const here = { id: "sibling", rootId: "here" };
+const elsewhere = { id: "other", rootId: "other" };
+
+test("conversation scope matches current and previous roots, and counts jobs plus rooms", () => {
+  const jobs = [
+    job({ id: "shared", conversation: elsewhere, conversationRoots: ["other", "here"], status: "needs_answer" }),
+    job({ id: "local", conversation: here, conversationRoots: null }),
+    job({ id: "away", conversation: elsewhere, status: "needs_answer" }),
+    job({ id: "legacy" })
+  ];
+  const rooms = [
+    { roomId: "direct", conversation: here, members: [] },
+    { roomId: "history", conversation: elsewhere, members: [{ jobIds: ["away", "shared"] }] },
+    { roomId: "latest", members: [{ latestJobId: "local" }] },
+    { roomId: "other", members: [{ jobIds: ["away", "missing"] }] },
+    { roomId: "legacy", members: [] }
+  ];
+  const live = { viewer, jobs, rooms, journal: [] };
+  const scope = ui.scopeLive(live, "conversation");
+  assert.equal(scope.mode, "conversation");
+  assert.equal(scope.available, true);
+  assert.deepEqual(scope.view.jobs.map(item => item.id), ["shared", "local"]);
+  assert.deepEqual(scope.view.rooms.map(item => item.roomId), ["direct", "history", "latest"]);
+  assert.deepEqual(scope.counts, { here: 5, all: 9 });
+  assert.equal(scope.elsewhereWaiting, 1);
+
+  const all = ui.scopeLive(live, "all");
+  assert.equal(all.mode, "all");
+  assert.deepEqual(all.view, live);
+  assert.deepEqual(all.counts, scope.counts);
+  assert.equal(all.elsewhereWaiting, 1);
+  assert.deepEqual(jobs.map(all.isHere), [true, true, false, false]);
+  assert.deepEqual(rooms.map(all.isHere), [true, true, true, false, false]);
+});
+
+test("unattributed items stay outside the conversation and unanswered questions still count", () => {
+  const jobs = [job({ status: "needs_answer" }), job({ id: "j2", conversation: null, status: "needs_answer" })];
+  const scope = ui.scopeLive({ viewer, jobs, journal: [] }, "conversation");
+  assert.deepEqual(scope.view.jobs, []);
+  assert.deepEqual(scope.counts, { here: 0, all: 2 });
+  assert.equal(scope.available, true);
+  assert.equal(scope.elsewhereWaiting, 2);
+});
+
+test("a room alone can make the switch available even with no workers", () => {
+  const rooms = [{ roomId: "other", conversation: elsewhere, members: [] }];
+  const counts = { running: 0, needsAnswer: 0, openRooms: 1, total: 0 };
+  const scopedCounts = { ...counts, openRooms: 0 };
+  const live = { viewer, jobs: [], rooms, journal: [], counts, scopedCounts };
+  const scope = ui.scopeLive(live, "conversation");
+  assert.equal(scope.available, true);
+  assert.deepEqual(scope.counts, { here: 0, all: 1 });
+  assert.deepEqual(scope.view.rooms, []);
+  assert.deepEqual(scope.view.counts, scopedCounts);
+  assert.deepEqual(ui.scopeLive(live, "all").view.counts, counts);
+});
+
+test("without a viewer the pane shows everything without a switch or other-chat markers", () => {
+  for (const missingViewer of [undefined, null]) {
+    const live = { viewer: missingViewer, jobs: [job({ status: "needs_answer" })], rooms: [{ roomId: "legacy" }], journal: [{ id: "note" }] };
+    const scope = ui.scopeLive(live, "conversation");
+    assert.equal(scope.mode, "all");
+    assert.equal(scope.available, false);
+    assert.deepEqual(scope.view, live);
+    assert.equal(scope.elsewhereWaiting, 0);
+    assert.equal(scope.isHere(live.jobs[0]), true);
+    assert.equal(scope.isHere(live.rooms[0]), true);
+  }
+});
+
+test("journal scope follows the entry root or any local job, without affecting switch availability", () => {
+  const jobs = [job({ conversationRoots: ["here"] })];
+  const journal = [
+    { id: "direct", conversation: here },
+    { id: "linked", jobIds: ["missing", "j1"] },
+    { id: "shared", conversation: elsewhere, jobIds: ["j1"] },
+    { id: "away", conversation: elsewhere },
+    { id: "legacy", jobIds: ["missing"] }
+  ];
+  const live = { viewer, jobs, journal };
+  const scope = ui.scopeLive(live, "conversation");
+  assert.deepEqual(scope.view.journal.map(entry => entry.id), ["direct", "linked", "shared"]);
+  assert.equal(scope.available, false);
+  assert.deepEqual(scope.counts, { here: 1, all: 1 });
+  assert.deepEqual(ui.scopeLive(live, "all").view.journal, journal);
+});
 
 test("a finished job shows its summary once, as the report", () => {
   const nodes = ui.projectTimeline(

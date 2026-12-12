@@ -1,12 +1,40 @@
 // Overview: every worker and roundtable, ordered by what needs attention.
 import { useState } from "preact/hooks";
 import { compactNumber, elapsed, jobHeadline, jobSortKey, plural, relativeAge, roomHeadline, seatName, statusLabel } from "./format";
+import type { LiveScope, ScopeMode } from "./scope";
 import type { LiveJob, LiveRoom, LiveState, Selection } from "./types";
 import { Empty, Icon, StatusMark } from "./ui";
 
 const RECENT_LIMIT = 8;
 
-function JobRow({ job, selected, now, onPick }: { job: LiveJob; selected: boolean; now: number; onPick: () => void }) {
+type ScopeProps = { scope: LiveScope; onScope: (mode: ScopeMode) => void };
+
+function ScopeSwitch({ scope, onScope }: ScopeProps) {
+  if (!scope.available) return null;
+  const { mode, counts, elsewhereWaiting } = scope;
+  return (
+    <>
+      <div class="scope-switch" role="group" aria-label="Show workers from">
+        <button type="button" aria-pressed={mode === "conversation"} onClick={() => onScope("conversation")}>
+          <span class="scope-label">This conversation</span>
+          <span class="group-count">{counts.here}</span>
+        </button>
+        <button type="button" aria-pressed={mode === "all"} onClick={() => onScope("all")}>
+          <span class="scope-label">All</span>
+          <span class="group-count">{counts.all}</span>
+        </button>
+      </div>
+      {mode === "conversation" && elsewhereWaiting > 0 ? (
+        <div class="scope-hint">
+          <span>{plural(elsewhereWaiting, "worker")} in other conversations {elsewhereWaiting === 1 ? "needs" : "need"} an answer</span>
+          <button type="button" class="link-btn" onClick={() => onScope("all")}>Show</button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function JobRow({ job, selected, other, now, onPick }: { job: LiveJob; selected: boolean; other: boolean; now: number; onPick: () => void }) {
   const headline = jobHeadline(job);
   const running = job.status === "running" || job.status === "queued";
   const waiting = job.status === "needs_answer";
@@ -14,13 +42,14 @@ function JobRow({ job, selected, now, onPick }: { job: LiveJob; selected: boolea
   const seat = seatName(job);
   const tag = seat || job.role || job.kind || "";
   return (
-    <button type="button" class="row" aria-current={selected ? "true" : undefined} data-tone={waiting ? "waiting" : undefined} onClick={onPick}>
+    <button type="button" class="row" aria-current={selected ? "true" : undefined} data-scope={other ? "other" : undefined} data-tone={waiting ? "waiting" : undefined} onClick={onPick}>
       <StatusMark status={job.status} />
       <span class="row-main">
         <span class="row-title">
           <span class="row-name">{job.workerName}</span>
           <span class="sr-only">, {statusLabel(job.status)}</span>
           {tag ? <span class="row-tag">{seat ? `seat · ${seat}` : tag}</span> : null}
+          {other ? <span class="row-tag scope-tag">other chat</span> : null}
           <span class="row-aside">{aside}</span>
         </span>
         {headline.text ? (
@@ -34,16 +63,17 @@ function JobRow({ job, selected, now, onPick }: { job: LiveJob; selected: boolea
   );
 }
 
-function RoomRow({ room, selected, onPick }: { room: LiveRoom; selected: boolean; onPick: () => void }) {
+function RoomRow({ room, selected, other, onPick }: { room: LiveRoom; selected: boolean; other: boolean; onPick: () => void }) {
   const head = roomHeadline(room);
   return (
-    <button type="button" class="row" aria-current={selected ? "true" : undefined} onClick={onPick}>
+    <button type="button" class="row" aria-current={selected ? "true" : undefined} data-scope={other ? "other" : undefined} onClick={onPick}>
       <span class="mark" data-tone={room.status === "open" ? "room" : "room-closed"} aria-hidden="true">
         <Icon name="room" size={14} />
       </span>
       <span class="row-main">
         <span class="row-title">
           <span class="row-name">{room.title || room.roomId}</span>
+          {other ? <span class="row-tag scope-tag">other chat</span> : null}
           <span class="row-aside">{room.status === "open" ? plural(room.postCount, "post") : "Closed"}</span>
         </span>
         {head.text ? (
@@ -70,8 +100,11 @@ function Group({ label, count, children }: { label: string; count: number; child
   );
 }
 
-export function Overview({ live, selection, now, onSelect }: { live: LiveState; selection: Selection; now: number; onSelect: (s: Selection) => void }) {
+type OverviewProps = ScopeProps & { selection: Selection; now: number; onSelect: (selection: Selection) => void };
+
+export function Overview({ scope, onScope, selection, now, onSelect }: OverviewProps) {
   const [showAll, setShowAll] = useState(false);
+  const live = scope.view;
   const rooms = live.rooms || [];
   const jobs = [...live.jobs].sort((a, b) => jobSortKey(b) - jobSortKey(a));
   const waiting = jobs.filter(j => j.status === "needs_answer");
@@ -80,8 +113,16 @@ export function Overview({ live, selection, now, onSelect }: { live: LiveState; 
   const sortedRooms = [...rooms].sort((a, b) => (a.status === b.status ? Date.parse(b.updatedAt) - Date.parse(a.updatedAt) : a.status === "open" ? -1 : 1));
   const recent = showAll ? finished : finished.slice(0, RECENT_LIMIT);
 
-  const isJob = (id: string) => selection.kind === "job" && selection.id === id;
-  const isRoom = (id: string) => selection.kind === "room" && selection.id === id;
+  const renderJob = (job: LiveJob) => (
+    <JobRow
+      key={job.id}
+      job={job}
+      now={now}
+      selected={selection.kind === "job" && selection.id === job.id}
+      other={!scope.isHere(job)}
+      onPick={() => onSelect({ kind: "job", id: job.id })}
+    />
+  );
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -92,7 +133,7 @@ export function Overview({ live, selection, now, onSelect }: { live: LiveState; 
     rows[Math.max(0, Math.min(rows.length - 1, idx + (e.key === "ArrowDown" ? 1 : -1)))]?.focus();
   };
 
-  if (jobs.length === 0 && rooms.length === 0) {
+  if (scope.counts.all === 0) {
     return (
       <Empty title="No Codex workers yet">
         <p>Ask the agent to start a Codex worker, run a review, or open a roundtable. Everything they do shows up here as it happens.</p>
@@ -107,25 +148,32 @@ export function Overview({ live, selection, now, onSelect }: { live: LiveState; 
 
   return (
     <nav class="list" aria-label="Workers and roundtables" onKeyDown={onKeyDown}>
+      <ScopeSwitch scope={scope} onScope={onScope} />
+      {scope.mode === "conversation" && scope.counts.here === 0 ? (
+        <Empty title="Nothing in this conversation yet">
+          <p>Workers and roundtables started here show up as they run.</p>
+          <button type="button" class="link-btn" onClick={() => onScope("all")}>Show all {scope.counts.all}</button>
+        </Empty>
+      ) : null}
       <Group label="Needs you" count={waiting.length}>
-        {waiting.map(j => (
-          <JobRow key={j.id} job={j} now={now} selected={isJob(j.id)} onPick={() => onSelect({ kind: "job", id: j.id })} />
-        ))}
+        {waiting.map(renderJob)}
       </Group>
       <Group label="Running" count={running.length}>
-        {running.map(j => (
-          <JobRow key={j.id} job={j} now={now} selected={isJob(j.id)} onPick={() => onSelect({ kind: "job", id: j.id })} />
-        ))}
+        {running.map(renderJob)}
       </Group>
       <Group label="Roundtables" count={sortedRooms.length}>
-        {sortedRooms.map(r => (
-          <RoomRow key={r.roomId} room={r} selected={isRoom(r.roomId)} onPick={() => onSelect({ kind: "room", id: r.roomId })} />
+        {sortedRooms.map(room => (
+          <RoomRow
+            key={room.roomId}
+            room={room}
+            selected={selection.kind === "room" && selection.id === room.roomId}
+            other={!scope.isHere(room)}
+            onPick={() => onSelect({ kind: "room", id: room.roomId })}
+          />
         ))}
       </Group>
       <Group label="Recent" count={finished.length}>
-        {recent.map(j => (
-          <JobRow key={j.id} job={j} now={now} selected={isJob(j.id)} onPick={() => onSelect({ kind: "job", id: j.id })} />
-        ))}
+        {recent.map(renderJob)}
         {finished.length > RECENT_LIMIT ? (
           <button type="button" class="more" onClick={() => setShowAll(!showAll)}>
             {showAll ? "Show fewer" : `Show all ${finished.length}`}
