@@ -1228,10 +1228,10 @@ export class CodexRuntime extends EventEmitter {
       // if that process goes away.
       const deadline = performance.now() + boundedTimeoutMs;
       while (!isReadyToReturn(job) && performance.now() < deadline) {
-        await new Promise(r => {
-          const t = setTimeout(r, Math.min(FOREIGN_WAIT_POLL_MS, Math.max(1, deadline - performance.now())));
-          t.unref?.();
-        });
+        // Keep this timer referenced: nothing else (no Codex child, no event) holds
+        // the event loop open while we follow another process, and the wait is
+        // bounded by its deadline. The server still exits at once on stdin end.
+        await new Promise(r => setTimeout(r, Math.min(FOREIGN_WAIT_POLL_MS, Math.max(1, deadline - performance.now()))));
         job = this._settleForeign(this._getJob(job.id) || job);
       }
     } else if (!isReadyToReturn(job)) {

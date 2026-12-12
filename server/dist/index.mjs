@@ -24621,10 +24621,7 @@ var CodexRuntime = class extends EventEmitter {
     if (!isReadyToReturn(job) && !this._isLocal(job)) {
       const deadline = performance3.now() + boundedTimeoutMs;
       while (!isReadyToReturn(job) && performance3.now() < deadline) {
-        await new Promise((r) => {
-          const t = setTimeout(r, Math.min(FOREIGN_WAIT_POLL_MS, Math.max(1, deadline - performance3.now())));
-          t.unref?.();
-        });
+        await new Promise((r) => setTimeout(r, Math.min(FOREIGN_WAIT_POLL_MS, Math.max(1, deadline - performance3.now()))));
         job = this._settleForeign(this._getJob(job.id) || job);
       }
     } else if (!isReadyToReturn(job)) {
