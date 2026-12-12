@@ -21899,7 +21899,16 @@ function atomicWriteJson(filePath, data) {
 var LOCK_STALE_MS = 1e4;
 var LOCK_WAIT_MS = 2e3;
 var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["completed", "failed", "cancelled"]);
+var ACTIVE_STATUSES = /* @__PURE__ */ new Set(["queued", "running", "needs_answer"]);
 var sleepCell = new Int32Array(new SharedArrayBuffer(4));
+var LockBusyError = class extends Error {
+  constructor(lockPath) {
+    super("Anti-Fugato state is busy in another process; try again in a moment.");
+    this.name = "LockBusyError";
+    this.code = "ELOCKBUSY";
+    this.lockPath = lockPath;
+  }
+};
 var heldLocks = /* @__PURE__ */ new Set();
 function sleepSync(ms) {
   Atomics.wait(sleepCell, 0, 0, ms);
@@ -21922,7 +21931,7 @@ function lockAbandoned(lockPath, stat) {
   if (Number.isInteger(holder) && holder > 0) return !pidAlive(holder) || Date.now() - stat.mtimeMs > LOCK_STALE_MS * 6;
   return Date.now() - stat.mtimeMs > LOCK_STALE_MS;
 }
-function withFileLock(lockPath, fn, { waitMs = LOCK_WAIT_MS } = {}) {
+function withFileLock(lockPath, fn, { waitMs = LOCK_WAIT_MS, onTimeout = "run" } = {}) {
   if (heldLocks.has(lockPath)) return fn();
   ensureDir(path2.dirname(lockPath));
   const deadline = performance.now() + waitMs;
@@ -21951,6 +21960,8 @@ function withFileLock(lockPath, fn, { waitMs = LOCK_WAIT_MS } = {}) {
       sleepSync(5 + Math.floor(Math.random() * 20));
     }
   }
+  if (fd === null && onTimeout === "throw") throw new LockBusyError(lockPath);
+  if (fd === null && onTimeout === "skip") return void 0;
   if (fd !== null) heldLocks.add(lockPath);
   try {
     return fn();
@@ -22032,27 +22043,73 @@ var StateStore = class {
   jobLockPath(jobId) {
     return `${this.jobPath(jobId)}.lock`;
   }
-  saveJob(job) {
-    const trimmed = {
+  _trimmed(job) {
+    return {
       ...job,
       activity: Array.isArray(job.activity) ? job.activity.slice(-MAX_ACTIVITY_ENTRIES) : []
     };
-    withFileLock(this.jobLockPath(job.id), () => atomicWriteJson(this.jobPath(job.id), trimmed));
-    this._updateIndexWith(trimmed);
+  }
+  /**
+   * Write the job file and its index entry. The job lock is held through the index
+   * update (lock order: job, then index), so two saves of one job publish their index
+   * entries in the same order as their files.
+   */
+  saveJob(job) {
+    const trimmed = this._trimmed(job);
+    withFileLock(this.jobLockPath(job.id), () => {
+      atomicWriteJson(this.jobPath(job.id), trimmed);
+      this._updateIndexWith(trimmed);
+    });
     return trimmed;
+  }
+  /**
+   * Conditional save for state computed before an await: under the job lock, `guard`
+   * sees the current file (or null) and returns false to refuse the write, for example
+   * because another process or a newer turn owns the job now. Returns the saved job, or
+   * null when refused. A busy lock refuses too (`onBusy: "skip"`) unless `onBusy` is
+   * "throw".
+   */
+  saveJobIf(job, guard, { onBusy = "skip" } = {}) {
+    try {
+      return withFileLock(
+        this.jobLockPath(job.id),
+        () => {
+          if (guard(this.loadJob(job.id)) === false) return null;
+          const trimmed = this._trimmed(job);
+          atomicWriteJson(this.jobPath(job.id), trimmed);
+          this._updateIndexWith(trimmed);
+          return trimmed;
+        },
+        { onTimeout: "throw" }
+      );
+    } catch (err) {
+      if (err instanceof LockBusyError && onBusy === "skip") return null;
+      throw err;
+    }
   }
   /**
    * Read-modify-write of one job against its current file, under the job's lock.
    * `mutate(job)` changes the fresh copy in place, or returns false to leave it alone.
    * Returns the saved job, the unchanged fresh job, or null when it does not exist.
+   * Exclusive: when the lock stays busy it throws LockBusyError (`onBusy: "throw"`,
+   * the default) or returns null without mutating (`onBusy: "skip"`).
    */
-  updateJob(jobId, mutate) {
-    return withFileLock(this.jobLockPath(jobId), () => {
-      const fresh = this.loadJob(jobId);
-      if (!fresh) return null;
-      if (mutate(fresh) === false) return fresh;
-      return this.saveJob(fresh);
-    });
+  updateJob(jobId, mutate, { onBusy = "throw" } = {}) {
+    try {
+      return withFileLock(
+        this.jobLockPath(jobId),
+        () => {
+          const fresh = this.loadJob(jobId);
+          if (!fresh) return null;
+          if (mutate(fresh) === false) return fresh;
+          return this.saveJob(fresh);
+        },
+        { onTimeout: "throw" }
+      );
+    } catch (err) {
+      if (err instanceof LockBusyError && onBusy === "skip") return null;
+      throw err;
+    }
   }
   loadJob(jobId) {
     try {
@@ -22066,18 +22123,80 @@ var StateStore = class {
     const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
     return jobs.map((job) => ({ conversation: null, conversationRoots: [], ...job }));
   }
-  /** Only while the job is still finished: a newer turn may have started since it was read. */
-  markDelivered(jobId, timestamp = (/* @__PURE__ */ new Date()).toISOString()) {
-    return this.updateJob(jobId, (job) => {
-      if (!TERMINAL_STATUSES.has(job.status) || job.reportDeliveredAt) return false;
-      job.reportDeliveredAt = timestamp;
-    });
+  /**
+   * Mark a finished turn's report as delivered (or its ending as noticed). Only while
+   * the job is still finished, the mark is unset and, when `turnCount` is given, the job
+   * is still on that turn: a newer turn may have started since the caller read it.
+   * Returns `{ marked, job }`: `marked` is true only when this call set the mark.
+   */
+  markDelivered(jobId, { turnCount = null, timestamp = (/* @__PURE__ */ new Date()).toISOString() } = {}) {
+    return this._markTurn(jobId, "reportDeliveredAt", turnCount, timestamp);
   }
-  markEndingNoticed(jobId, timestamp = (/* @__PURE__ */ new Date()).toISOString()) {
-    return this.updateJob(jobId, (job) => {
-      if (!TERMINAL_STATUSES.has(job.status) || job.endingNoticedAt) return false;
-      job.endingNoticedAt = timestamp;
-    });
+  markEndingNoticed(jobId, { turnCount = null, timestamp = (/* @__PURE__ */ new Date()).toISOString() } = {}) {
+    return this._markTurn(jobId, "endingNoticedAt", turnCount, timestamp);
+  }
+  _markTurn(jobId, field, turnCount, timestamp) {
+    let marked = false;
+    const job = this.updateJob(
+      jobId,
+      (fresh) => {
+        if (!TERMINAL_STATUSES.has(fresh.status) || fresh[field]) return false;
+        if (turnCount !== null && (fresh.turnCount ?? 1) !== turnCount) return false;
+        fresh[field] = timestamp;
+        marked = true;
+      },
+      { onBusy: "skip" }
+    );
+    return { marked, job };
+  }
+  /**
+   * Repair the index from the job files, which are authoritative: entries whose file
+   * changed after a crash or an out-of-order write are rewritten, entries without a file
+   * are dropped, and active job files missing from the index are added. Returns the number of
+   * entries changed.
+   */
+  reconcileIndex() {
+    let names = [];
+    try {
+      names = fs3.readdirSync(this.jobsDir).filter((name) => name.endsWith(".json"));
+    } catch {
+      return 0;
+    }
+    const files = /* @__PURE__ */ new Map();
+    for (const name of names) {
+      const job = safeReadJson(path2.join(this.jobsDir, name), null);
+      if (job?.id && `${job.id}.json` === name) files.set(job.id, job);
+    }
+    const same = (entry, job) => entry.status === job.status && (entry.turnCount ?? 1) === (job.turnCount ?? 1) && String(entry.updatedAt ?? "") === String(job.updatedAt ?? "") && (entry.owner?.instanceId ?? null) === (job.owner?.instanceId ?? null);
+    const stale = [];
+    const indexed = /* @__PURE__ */ new Set();
+    for (const entry of this.listIndex()) {
+      indexed.add(entry.id);
+      const job = files.get(entry.id);
+      if (!job || !same(entry, job)) stale.push(entry.id);
+    }
+    for (const [id, job] of files) if (!indexed.has(id) && ACTIVE_STATUSES.has(job.status)) stale.push(id);
+    if (stale.length === 0) return 0;
+    let changed = 0;
+    for (const id of stale) {
+      withFileLock(
+        this.jobLockPath(id),
+        () => {
+          const job = this.loadJob(id);
+          if (job) {
+            this._updateIndexWith(this._trimmed(job));
+          } else {
+            withFileLock(this.indexLockPath, () => {
+              const kept = this.listIndex().filter((entry) => entry.id !== id);
+              atomicWriteJson(this.indexPath, { version: 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), jobs: kept });
+            });
+          }
+          changed += 1;
+        },
+        { onTimeout: "skip" }
+      );
+    }
+    return changed;
   }
   _updateIndexWith(job) {
     withFileLock(this.indexLockPath, () => this._updateIndexUnlocked(job));
@@ -23389,7 +23508,7 @@ var PARENT_BRIDGE_SERVER = "anti_fugato_parent";
 var MAX_WAIT_SEC = 120;
 var DEFAULT_WAIT_SEC = 45;
 var QUESTION_TIMEOUT_MS = 9e5;
-var ACTIVE_STATUSES = /* @__PURE__ */ new Set(["running", "queued", "needs_answer"]);
+var ACTIVE_STATUSES2 = /* @__PURE__ */ new Set(["running", "queued", "needs_answer"]);
 var TERMINAL_STATUSES2 = /* @__PURE__ */ new Set(["completed", "failed", "cancelled"]);
 var ORPHAN_SWEEP_MS = 1e4;
 var FOREIGN_WAIT_POLL_MS = 1e3;
@@ -23770,7 +23889,7 @@ var CodexRuntime = class extends EventEmitter {
     if (!force && now - this._lastSweepAt < ORPHAN_SWEEP_MS) return;
     this._lastSweepAt = now;
     for (const summary of this.store.listIndex()) {
-      if (!ACTIVE_STATUSES.has(summary.status) || this.instances.isAlive(summary.owner)) continue;
+      if (!ACTIVE_STATUSES2.has(summary.status) || this.instances.isAlive(summary.owner)) continue;
       this._interruptOrphan(summary.id);
     }
   }
@@ -23780,7 +23899,7 @@ var CodexRuntime = class extends EventEmitter {
    */
   _interruptOrphan(jobId) {
     return this.store.updateJob(jobId, (full) => {
-      if (!ACTIVE_STATUSES.has(full.status) || this.instances.isAlive(full.owner)) return false;
+      if (!ACTIVE_STATUSES2.has(full.status) || this.instances.isAlive(full.owner)) return false;
       full.status = "cancelled";
       full.pendingQuestion = null;
       full.error = full.error || "The Anti-Fugato server process running this worker exited before it finished.";
@@ -23791,7 +23910,7 @@ var CodexRuntime = class extends EventEmitter {
   }
   /** The job as it is now, after interrupting it if its owner is gone. */
   _settleForeign(job) {
-    if (!job || this._isLocal(job) || !ACTIVE_STATUSES.has(job.status)) return job;
+    if (!job || this._isLocal(job) || !ACTIVE_STATUSES2.has(job.status)) return job;
     if (this.instances.isAlive(job.owner)) return job;
     return this._interruptOrphan(job.id) || job;
   }
@@ -23805,7 +23924,7 @@ var CodexRuntime = class extends EventEmitter {
    */
   _getJob(jobId) {
     const mem = this.jobs.get(jobId);
-    if (mem && ACTIVE_STATUSES.has(mem.status) && mem.owner?.instanceId === this.instanceId) return mem;
+    if (mem && ACTIVE_STATUSES2.has(mem.status) && mem.owner?.instanceId === this.instanceId) return mem;
     const disk = this.store.loadJob(jobId);
     if (!disk) return mem ?? null;
     if (mem) this.jobs.delete(jobId);
@@ -23813,7 +23932,7 @@ var CodexRuntime = class extends EventEmitter {
   }
   /** Refuse live actions on a job another process drives; interrupt it if that process is gone. */
   _assertDrivable(job, action) {
-    if (this._isLocal(job) || !ACTIVE_STATUSES.has(job.status)) return;
+    if (this._isLocal(job) || !ACTIVE_STATUSES2.has(job.status)) return;
     if (this.instances.isAlive(job.owner)) {
       throw new Error(
         `Worker ${job.workerName} (${job.id}) is running in another Anti-Fugato server process (another Antigravity window or the agy CLI, pid ${job.owner?.pid ?? "unknown"}). ${action} it from there.`
@@ -23842,7 +23961,7 @@ var CodexRuntime = class extends EventEmitter {
     if (!jobId) return;
     const job = this.jobs.get(jobId);
     if (!job) return;
-    if (!ACTIVE_STATUSES.has(job.status) || job.owner?.instanceId !== this.instanceId) return;
+    if (!ACTIVE_STATUSES2.has(job.status) || job.owner?.instanceId !== this.instanceId) return;
     if (job.threadId && threadId !== job.threadId) return;
     switch (method) {
       case "turn/started": {
@@ -24248,13 +24367,13 @@ var CodexRuntime = class extends EventEmitter {
     const busy = (j) => new Error(
       `Job ${j.id} (${j.workerName}) is currently "${j.status}". Use codex_steer for running turns or codex_answer for pending questions.`
     );
-    if (ACTIVE_STATUSES.has(found.status)) throw busy(found);
+    if (ACTIVE_STATUSES2.has(found.status)) throw busy(found);
     await this.ensureIpcServer();
     const client = await this.ensureClient();
     let previousOwner = null;
     let claimError = null;
     const job = this.store.updateJob(found.id, (fresh) => {
-      if (ACTIVE_STATUSES.has(fresh.status)) {
+      if (ACTIVE_STATUSES2.has(fresh.status)) {
         claimError = busy(fresh);
         return false;
       }
@@ -24377,7 +24496,7 @@ var CodexRuntime = class extends EventEmitter {
    */
   _markDelivered(job) {
     if (!TERMINAL_STATUSES2.has(job.status) || job.reportDeliveredAt) return;
-    const fresh = this.store.markDelivered(job.id);
+    const { job: fresh } = this.store.markDelivered(job.id, { turnCount: job.turnCount ?? 1 });
     job.reportDeliveredAt = fresh?.reportDeliveredAt || job.reportDeliveredAt || null;
   }
   async steerJob({ jobId, message, conversation = null }) {

@@ -22,7 +22,18 @@ export function atomicWriteJson(filePath, data) {
 const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 2_000;
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
+const ACTIVE_STATUSES = new Set(["queued", "running", "needs_answer"]);
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));
+
+/** Thrown by `withFileLock(..., { onTimeout: "throw" })` when the lock stays held past `waitMs`. */
+export class LockBusyError extends Error {
+  constructor(lockPath) {
+    super("Anti-Fugato state is busy in another process; try again in a moment.");
+    this.name = "LockBusyError";
+    this.code = "ELOCKBUSY";
+    this.lockPath = lockPath;
+  }
+}
 const heldLocks = new Set();
 
 function sleepSync(ms) {
@@ -58,10 +69,13 @@ function lockAbandoned(lockPath, stat) {
  *
  * - Reentrant within a process (critical sections are synchronous).
  * - The lock file holds the holder's pid, so a crashed holder's lock is reclaimed at once.
- * - Waits at most `waitMs`, then runs unlocked rather than stalling a tool call.
+ * - Waits at most `waitMs`. Then `onTimeout` decides: "run" runs `fn` unlocked (for
+ *   writes that must not be lost and are safe to repeat), "throw" throws LockBusyError
+ *   (claims and other decisions that must be exclusive), "skip" returns undefined
+ *   without running `fn` (optional bookkeeping such as diagnostics).
  * - Releases only the lock it created (checked by inode).
  */
-export function withFileLock(lockPath, fn, { waitMs = LOCK_WAIT_MS } = {}) {
+export function withFileLock(lockPath, fn, { waitMs = LOCK_WAIT_MS, onTimeout = "run" } = {}) {
   if (heldLocks.has(lockPath)) return fn();
   ensureDir(path.dirname(lockPath));
   const deadline = performance.now() + waitMs;
@@ -91,6 +105,8 @@ export function withFileLock(lockPath, fn, { waitMs = LOCK_WAIT_MS } = {}) {
       sleepSync(5 + Math.floor(Math.random() * 20));
     }
   }
+  if (fd === null && onTimeout === "throw") throw new LockBusyError(lockPath);
+  if (fd === null && onTimeout === "skip") return undefined;
   if (fd !== null) heldLocks.add(lockPath);
   try {
     return fn();
@@ -181,28 +197,76 @@ export class StateStore {
     return `${this.jobPath(jobId)}.lock`;
   }
 
-  saveJob(job) {
-    const trimmed = {
+  _trimmed(job) {
+    return {
       ...job,
       activity: Array.isArray(job.activity) ? job.activity.slice(-MAX_ACTIVITY_ENTRIES) : []
     };
-    withFileLock(this.jobLockPath(job.id), () => atomicWriteJson(this.jobPath(job.id), trimmed));
-    this._updateIndexWith(trimmed);
+  }
+
+  /**
+   * Write the job file and its index entry. The job lock is held through the index
+   * update (lock order: job, then index), so two saves of one job publish their index
+   * entries in the same order as their files.
+   */
+  saveJob(job) {
+    const trimmed = this._trimmed(job);
+    withFileLock(this.jobLockPath(job.id), () => {
+      atomicWriteJson(this.jobPath(job.id), trimmed);
+      this._updateIndexWith(trimmed);
+    });
     return trimmed;
+  }
+
+  /**
+   * Conditional save for state computed before an await: under the job lock, `guard`
+   * sees the current file (or null) and returns false to refuse the write, for example
+   * because another process or a newer turn owns the job now. Returns the saved job, or
+   * null when refused. A busy lock refuses too (`onBusy: "skip"`) unless `onBusy` is
+   * "throw".
+   */
+  saveJobIf(job, guard, { onBusy = "skip" } = {}) {
+    try {
+      return withFileLock(
+        this.jobLockPath(job.id),
+        () => {
+          if (guard(this.loadJob(job.id)) === false) return null;
+          const trimmed = this._trimmed(job);
+          atomicWriteJson(this.jobPath(job.id), trimmed);
+          this._updateIndexWith(trimmed);
+          return trimmed;
+        },
+        { onTimeout: "throw" }
+      );
+    } catch (err) {
+      if (err instanceof LockBusyError && onBusy === "skip") return null;
+      throw err;
+    }
   }
 
   /**
    * Read-modify-write of one job against its current file, under the job's lock.
    * `mutate(job)` changes the fresh copy in place, or returns false to leave it alone.
    * Returns the saved job, the unchanged fresh job, or null when it does not exist.
+   * Exclusive: when the lock stays busy it throws LockBusyError (`onBusy: "throw"`,
+   * the default) or returns null without mutating (`onBusy: "skip"`).
    */
-  updateJob(jobId, mutate) {
-    return withFileLock(this.jobLockPath(jobId), () => {
-      const fresh = this.loadJob(jobId);
-      if (!fresh) return null;
-      if (mutate(fresh) === false) return fresh;
-      return this.saveJob(fresh);
-    });
+  updateJob(jobId, mutate, { onBusy = "throw" } = {}) {
+    try {
+      return withFileLock(
+        this.jobLockPath(jobId),
+        () => {
+          const fresh = this.loadJob(jobId);
+          if (!fresh) return null;
+          if (mutate(fresh) === false) return fresh;
+          return this.saveJob(fresh);
+        },
+        { onTimeout: "throw" }
+      );
+    } catch (err) {
+      if (err instanceof LockBusyError && onBusy === "skip") return null;
+      throw err;
+    }
   }
 
   loadJob(jobId) {
@@ -219,19 +283,89 @@ export class StateStore {
     return jobs.map(job => ({ conversation: null, conversationRoots: [], ...job }));
   }
 
-  /** Only while the job is still finished: a newer turn may have started since it was read. */
-  markDelivered(jobId, timestamp = new Date().toISOString()) {
-    return this.updateJob(jobId, job => {
-      if (!TERMINAL_STATUSES.has(job.status) || job.reportDeliveredAt) return false;
-      job.reportDeliveredAt = timestamp;
-    });
+  /**
+   * Mark a finished turn's report as delivered (or its ending as noticed). Only while
+   * the job is still finished, the mark is unset and, when `turnCount` is given, the job
+   * is still on that turn: a newer turn may have started since the caller read it.
+   * Returns `{ marked, job }`: `marked` is true only when this call set the mark.
+   */
+  markDelivered(jobId, { turnCount = null, timestamp = new Date().toISOString() } = {}) {
+    return this._markTurn(jobId, "reportDeliveredAt", turnCount, timestamp);
   }
 
-  markEndingNoticed(jobId, timestamp = new Date().toISOString()) {
-    return this.updateJob(jobId, job => {
-      if (!TERMINAL_STATUSES.has(job.status) || job.endingNoticedAt) return false;
-      job.endingNoticedAt = timestamp;
-    });
+  markEndingNoticed(jobId, { turnCount = null, timestamp = new Date().toISOString() } = {}) {
+    return this._markTurn(jobId, "endingNoticedAt", turnCount, timestamp);
+  }
+
+  _markTurn(jobId, field, turnCount, timestamp) {
+    let marked = false;
+    const job = this.updateJob(
+      jobId,
+      fresh => {
+        if (!TERMINAL_STATUSES.has(fresh.status) || fresh[field]) return false;
+        if (turnCount !== null && (fresh.turnCount ?? 1) !== turnCount) return false;
+        fresh[field] = timestamp;
+        marked = true;
+      },
+      { onBusy: "skip" }
+    );
+    return { marked, job };
+  }
+
+  /**
+   * Repair the index from the job files, which are authoritative: entries whose file
+   * changed after a crash or an out-of-order write are rewritten, entries without a file
+   * are dropped, and active job files missing from the index are added. Returns the number of
+   * entries changed.
+   */
+  reconcileIndex() {
+    let names = [];
+    try {
+      names = fs.readdirSync(this.jobsDir).filter(name => name.endsWith(".json"));
+    } catch {
+      return 0;
+    }
+    const files = new Map();
+    for (const name of names) {
+      const job = safeReadJson(path.join(this.jobsDir, name), null);
+      if (job?.id && `${job.id}.json` === name) files.set(job.id, job);
+    }
+    const same = (entry, job) =>
+      entry.status === job.status &&
+      (entry.turnCount ?? 1) === (job.turnCount ?? 1) &&
+      String(entry.updatedAt ?? "") === String(job.updatedAt ?? "") &&
+      (entry.owner?.instanceId ?? null) === (job.owner?.instanceId ?? null);
+    const stale = [];
+    const indexed = new Set();
+    for (const entry of this.listIndex()) {
+      indexed.add(entry.id);
+      const job = files.get(entry.id);
+      if (!job || !same(entry, job)) stale.push(entry.id);
+    }
+    // Old finished jobs fall out of the capped index on purpose; only active ones return.
+    for (const [id, job] of files) if (!indexed.has(id) && ACTIVE_STATUSES.has(job.status)) stale.push(id);
+    if (stale.length === 0) return 0;
+    let changed = 0;
+    for (const id of stale) {
+      // Under the job lock so a concurrent save cannot interleave with the repair.
+      withFileLock(
+        this.jobLockPath(id),
+        () => {
+          const job = this.loadJob(id);
+          if (job) {
+            this._updateIndexWith(this._trimmed(job));
+          } else {
+            withFileLock(this.indexLockPath, () => {
+              const kept = this.listIndex().filter(entry => entry.id !== id);
+              atomicWriteJson(this.indexPath, { version: 1, updatedAt: new Date().toISOString(), jobs: kept });
+            });
+          }
+          changed += 1;
+        },
+        { onTimeout: "skip" }
+      );
+    }
+    return changed;
   }
 
   _updateIndexWith(job) {

@@ -1149,7 +1149,7 @@ export class CodexRuntime extends EventEmitter {
    */
   _markDelivered(job) {
     if (!TERMINAL_STATUSES.has(job.status) || job.reportDeliveredAt) return;
-    const fresh = this.store.markDelivered(job.id);
+    const { job: fresh } = this.store.markDelivered(job.id, { turnCount: job.turnCount ?? 1 });
     job.reportDeliveredAt = fresh?.reportDeliveredAt || job.reportDeliveredAt || null;
   }
 
