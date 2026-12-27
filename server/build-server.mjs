@@ -23,6 +23,9 @@ async function bundleEntry(entryFile, outFile) {
     entryPoints: [src],
     outfile: dst,
     bundle: true,
+    // Keep Fugato modules beside dist, including the directory-listing worker
+    // which starts a second instance of its own file via import.meta.url.
+    external: ["../fugato/*"],
     platform: "node",
     target: "node18",
     format: "esm",

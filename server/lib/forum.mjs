@@ -69,7 +69,7 @@ export class ForumStore {
 
     const members = roster.map(personaId => {
       const p = PERSONAS[personaId];
-      const backend = seatOverrides[personaId] || "codex";
+      const backend = seatOverrides[personaId] || this.defaultBackend || "codex";
       return {
         name: personaId,
         persona: personaId,
@@ -77,7 +77,7 @@ export class ForumStore {
         label: p.label,
         role: p.role,
         effort: p.effort,
-        backend, // "codex" | "antigravity"
+        backend, // provider or host-native seat
         jobIds: [],
         initialPostedAt: null,
         lastReadSeq: 0
@@ -385,10 +385,20 @@ export class ForumStore {
     };
   }
 
-  _closeRoom({ roomId, decisionBody = null, decisionTitle = null, refs = [] }) {
+  _closeRoom({ roomId, candidate = null, decisionBody = null, decisionTitle = null, refs = [] }) {
     const room = this.loadRoom(roomId);
     if (!room) throw new Error(`Roundtable room not found: ${roomId}`);
 
+    if (candidate != null) {
+      const posts = this.readAllPosts(roomId);
+      const pick = posts.find(p => p.seq === candidate && p.kind === "candidate" && p.author.kind === "member");
+      if (!pick || !posts.some(p => p.kind === "finding" && p.author.kind === "member" &&
+          p.author.name !== pick.author.name && p.seq > candidate && (p.replyTo === candidate || p.thread === candidate))) {
+        throw new Error("Acceptance requires a candidate and a subsequent finding from another member.");
+      }
+      if (!decisionBody?.trim()) throw new Error("Include the evidence for the chair's decision.");
+      refs = [`candidate #${candidate}`, ...refs];
+    }
     let decisionPost = null;
     if (decisionBody && decisionBody.trim()) {
       const res = this.post({
@@ -405,6 +415,7 @@ export class ForumStore {
 
     const updated = this.loadRoom(roomId);
     updated.status = "closed";
+    if (candidate != null) updated.acceptedCandidate = candidate;
     updated.closedAt = nowIso();
     if (decisionPost) {
       updated.closingDecisionSeq = decisionPost.seq;

@@ -298,4 +298,3 @@ test("diagnostics keep identifiers but not text or secrets", () => {
   assert.match(out.nested.authorization, /^<redacted/);
   assert.equal(out.nested.note, "<text 16 chars>");
 });
-

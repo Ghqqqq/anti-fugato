@@ -7,6 +7,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
+import { MODES, sessionMode } from "./lib/session-mode.mjs";
+import { BACKENDS } from "./lib/providers.mjs";
 import { CodexRuntime } from "./lib/codex-runtime.mjs";
 import { conversationFromMeta, storedConversation } from "./lib/conversation.mjs";
 import { VERSION } from "./lib/version.mjs";
@@ -16,7 +18,7 @@ import { formatReportText } from "./lib/report.mjs";
 import { ROLE_IDS, VALID_SANDBOXES } from "./lib/roles.mjs";
 import { INTENSITY_IDS, PERSONA_IDS } from "./lib/roundtable-personas.mjs";
 
-const LIVE_APP_URI = "ui://anti-fugato/live.html";
+
 const LIVE_APP_MIME = "text/html;profile=mcp-app";
 const BUNDLED_LIVE_HTML_PATH = fileURLToPath(new URL("./live-app.html", import.meta.url));
 const DEV_LIVE_HTML_PATH = fileURLToPath(new URL("./dist/live-app.html", import.meta.url));
@@ -30,7 +32,8 @@ function parseCliArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg.startsWith("--data-dir=")) {
+    if (arg === "--host=codex") opts.host = "codex";
+    else if (arg.startsWith("--data-dir=")) {
       opts.dataDir = arg.slice("--data-dir=".length);
     } else if (arg === "--data-dir" && argv[i + 1]) {
       opts.dataDir = argv[++i];
@@ -116,11 +119,22 @@ function instrumentHostDiagnostics(server, dataDir) {
 
 export function createAntiFugatoServer(options = {}) {
   const runtime = new CodexRuntime(options);
+  const codexHost = runtime.host === "codex";
+  const name = codexHost ? "codex-fugato" : "anti-fugato";
+  const prefix = runtime.toolPrefix;
+  const LIVE_APP_URI = `ui://${name}/live.html`;
+  const backend = z.enum(codexHost ? ["claude", "antigravity"] : ["codex", "claude"]).optional()
+    .describe(codexHost ? "Defaults to claude. Gemini uses antigravity and needs explicit danger-full-access." :
+      "Defaults to codex. Set claude for Claude Code via claude -p.");
   const server = new McpServer(
-    { name: "anti-fugato", version: VERSION },
+    { name, version: VERSION },
     { capabilities: { tools: {}, resources: {} } }
   );
   instrumentHostDiagnostics(server, runtime.dataDir);
+  const register = server.registerTool.bind(server);
+  const registerWorker = (tool, config, handler) => register(tool.replace(/^codex_/, prefix + "_"), {
+    ...config, description: config.description?.replaceAll("codex_", prefix + "_")
+  }, handler);
   const requestConversation = extra => conversationFromMeta(extra?._meta, runtime.dataDir);
   const withConversation = (args, extra) => ({ ...args, conversation: requestConversation(extra) });
 
@@ -131,8 +145,8 @@ export function createAntiFugatoServer(options = {}) {
     "codex-live-app",
     LIVE_APP_URI,
     {
-      title: "Anti-Fugato Codex Live Pane",
-      description: "Read/interactive live side pane for Codex workers, observed commands, touched files, pending ask_parent questions, and run journal.",
+      title: "Fugato Live Pane",
+      description: "Read/interactive live side pane for workers, observed commands, touched files, pending ask_parent questions, and run journal.",
       mimeType: LIVE_APP_MIME,
       _meta: {
         ui: { prefersBorder: false }
@@ -156,19 +170,42 @@ export function createAntiFugatoServer(options = {}) {
   // Model-visible Tools
   // ---------------------------------------------------------------------------
 
-  server.registerTool(
+  registerWorker(
+    "codex_mode",
+    {
+      title: "Session orchestration mode",
+      description: "Read, enable or clear a workflow preference for this host conversation. The chair applies concurrency and round limits.",
+      inputSchema: {
+        action: z.enum(["status","on","off"]),
+        mode: z.enum(MODES).optional(),
+        depth: z.enum(["quick","thorough"]).optional(),
+        rounds: z.number().int().min(1).max(3).optional(),
+        maxWorkers: z.union([z.number().int().min(1).max(64), z.enum(["auto","unlimited"])]).optional()
+      }
+    },
+    async (args, extra) => {
+      try {
+        const state = sessionMode(runtime.dataDir, requestConversation(extra), args);
+        return toolOk(state.mode ? `Session workflow: ${state.mode}. Apply the matching skill.` : "Session workflow off.", state);
+      } catch (err) { return toolErr(err); }
+    }
+  );
+
+  registerWorker(
     "codex_start",
     {
-      title: "Start Codex Worker",
+      title: "Start Worker",
       description:
-        "Start a bounded OpenAI Codex worker on a fresh Codex thread. Supports role presets, sandboxes (read-only / workspace-write / danger-full-access), mid-turn ask_parent questions, and optional waitSec for single-call synchronous completion on quick tasks.",
+        "Start a bounded worker on a new session. Supports role presets, provider-specific tool profiles, mid-turn ask_parent questions, and optional waitSec for single-call synchronous completion on quick tasks.",
       inputSchema: {
+        backend,
+        title: z.string().min(1).max(120).optional().describe("Short public task label for Live and Herdr. Omit private details."),
         prompt: z.string().min(1).describe("Bounded assignment brief with context, owned scope, and acceptance criteria."),
-        cwd: z.string().optional().describe("Absolute working directory for Codex (defaults to current workspace)."),
-        role: z.enum(ROLE_IDS).optional().describe("Optional role preset selecting Codex model, effort, and default sandbox."),
-        model: z.string().optional().describe("Explicit Codex model override (e.g., gpt-6.2-sol, gpt-6.2-astra)."),
+        cwd: z.string().optional().describe("Absolute working directory for the worker (defaults to current workspace)."),
+        role: z.enum(ROLE_IDS).optional().describe("Optional role preset selecting worker model, effort, and default sandbox."),
+        model: z.string().optional().describe("Explicit provider model or Claude alias."),
         effort: z.string().optional().describe("Explicit reasoning effort override (low, medium, high, xhigh, max)."),
-        sandbox: z.enum(VALID_SANDBOXES).optional().describe("Codex sandbox mode: read-only, workspace-write, or danger-full-access."),
+        sandbox: z.enum(VALID_SANDBOXES).optional().describe("Claude read-only excludes shell and writes. Claude workspace-write is a tool profile, not an OS sandbox. Gemini requires explicit danger-full-access."),
         name: z.string().optional().describe("Optional readable worker name (defaults to an auto-assigned scientist name)."),
         waitSec: z
           .number()
@@ -179,11 +216,11 @@ export function createAntiFugatoServer(options = {}) {
         enableAskParent: z
           .boolean()
           .optional()
-          .describe("Expose ask_parent MCP tool to Codex so it can pause and ask questions mid-turn (default: true)."),
+          .describe("Expose ask_parent MCP tool to a worker so it can pause and ask questions mid-turn (default: true)."),
         roundtableRoomId: z
           .string()
           .optional()
-          .describe("Optional Roundtable roomId to bind this Codex worker to (injects forum_read & forum_post tools)."),
+          .describe("Optional Roundtable roomId to bind this worker to (injects forum_read & forum_post tools)."),
         roundtableMember: z
           .enum(PERSONA_IDS)
           .optional()
@@ -203,12 +240,12 @@ export function createAntiFugatoServer(options = {}) {
     }
   );
 
-  server.registerTool(
+  registerWorker(
     "codex_wait",
     {
-      title: "Wait for Codex Worker",
+      title: "Wait for Worker",
       description:
-        "Event-driven wait for a running Codex worker. Returns immediately when the worker finishes, fails, cancels, or pauses with an ask_parent question (`needs_answer`), or returns a progress update after timeoutSec (default 45s, max 120s).",
+        "Event-driven wait for a running worker. Returns immediately when the worker finishes, fails, cancels, or pauses with an ask_parent question (`needs_answer`), or returns a progress update after timeoutSec (default 45s, max 120s).",
       inputSchema: {
         jobId: z.string().min(1).describe("Job ID, worker name, or thread ID returned by codex_start / codex_review."),
         timeoutSec: z.number().min(1).max(120).optional().describe("Max seconds to wait before returning progress (default: 45, max: 120)."),
@@ -225,15 +262,16 @@ export function createAntiFugatoServer(options = {}) {
     }
   );
 
-  server.registerTool(
+  registerWorker(
     "codex_continue",
     {
-      title: "Continue Codex Thread",
+      title: "Continue Worker Session",
       description:
-        "Send a follow-up prompt or rework assignment on an existing Codex worker's thread, preserving its full prior context.",
+        "Send a follow-up prompt or rework assignment on an existing worker's thread, preserving its full prior context.",
       inputSchema: {
         jobId: z.string().min(1).describe("Existing job ID, worker name, or thread ID."),
         prompt: z.string().min(1).describe("Follow-up brief, review feedback, or rework instructions."),
+        backend: backend.describe("Optional guard. Must match this worker."),
         model: z.string().optional().describe("Optional model override for this turn."),
         effort: z.string().optional().describe("Optional reasoning effort override for this turn."),
         sandbox: z.enum(VALID_SANDBOXES).optional().describe("Optional sandbox override."),
@@ -253,12 +291,12 @@ export function createAntiFugatoServer(options = {}) {
     }
   );
 
-  server.registerTool(
+  registerWorker(
     "codex_steer",
     {
-      title: "Steer Running Codex Worker",
+      title: "Steer Running Worker",
       description:
-        "Send mid-turn steering guidance directly into a currently running Codex turn (via Codex `turn/steer`) without interrupting or losing context.",
+        "Steer the active worker. Claude queues a stream message and Gemini delivers through its next bridge response. Inspect delivery in status.",
       inputSchema: {
         jobId: z.string().min(1).describe("Active job ID or worker name."),
         message: z.string().min(1).describe("Steering note or correction to inject into the active turn.")
@@ -268,7 +306,7 @@ export function createAntiFugatoServer(options = {}) {
       try {
         const res = await runtime.steerJob(withConversation(args, extra));
         return toolOk(
-          `Steered **${res.worker}** (\`${res.jobId}\`, turn \`${res.turnId}\`) mid-turn.`,
+          res.delivery === "queued" ? `Steering queued for ${res.worker}. Check delivery in status.` : `Steered **${res.worker}** (\`${res.jobId}\`, turn \`${res.turnId}\`) mid-turn.`,
           res
         );
       } catch (err) {
@@ -277,12 +315,12 @@ export function createAntiFugatoServer(options = {}) {
     }
   );
 
-  server.registerTool(
+  registerWorker(
     "codex_answer",
     {
-      title: "Answer Codex Worker Question",
+      title: "Answer Worker Question",
       description:
-        "Answer a pending `ask_parent` question from a Codex worker so it unblocks and continues the exact same turn.",
+        "Answer a pending `ask_parent` question from a worker so it unblocks and continues the exact same turn.",
       inputSchema: {
         jobId: z.string().min(1).describe("Job ID or worker name."),
         questionId: z.string().min(1).describe("Exact pending questionId from the `needs_answer` report."),
@@ -312,20 +350,21 @@ export function createAntiFugatoServer(options = {}) {
     }
   );
 
-  server.registerTool(
+  registerWorker(
     "codex_review",
     {
-      title: "Run Read-Only Codex Review",
+      title: "Run Read-Only Worker Review",
       description:
-        "Run a strictly read-only Codex code review (native or adversarial) of uncommitted changes, branch diff against a base branch, or a specific commit.",
+        "Run a read-only review (Codex native, or adversarial on Claude or Codex) of uncommitted changes, branch diff against a base branch, or a specific commit.",
       inputSchema: {
+        backend: codexHost ? z.literal("claude").optional() : backend,
         cwd: z.string().optional().describe("Path inside the target Git repository."),
-        mode: z.enum(["adversarial", "native"]).optional().describe("Review mode: `adversarial` challenges assumptions/risks (default); `native` runs Codex built-in review."),
+        mode: (codexHost ? z.literal("adversarial") : z.enum(["adversarial","native"])).optional().describe("Review mode: `adversarial` challenges assumptions/risks (default); `native` runs Codex built-in review."),
         scope: z.enum(["auto", "working-tree", "branch", "commit"]).optional().describe("Diff scope (default: auto — dirty working tree if present, otherwise branch vs default base)."),
         base: z.string().optional().describe("Base branch/ref for branch scope (e.g., main)."),
         commit: z.string().optional().describe("Specific commit SHA when scope is commit."),
         focus: z.string().optional().describe("Optional focus question or areas to scrutinize."),
-        model: z.string().optional().describe("Optional Codex model override."),
+        model: z.string().optional().describe("Optional worker model override."),
         effort: z.string().optional().describe("Optional reasoning effort override."),
         name: z.string().optional().describe("Optional worker name."),
         waitSec: z.number().min(0).max(120).optional().describe("Optional seconds to wait immediately (default: 0).")
@@ -344,12 +383,12 @@ export function createAntiFugatoServer(options = {}) {
     }
   );
 
-  server.registerTool(
+  registerWorker(
     "codex_status",
     {
-      title: "Inspect Codex Worker Status & Evidence",
+      title: "Inspect Worker Status & Evidence",
       description:
-        'List recent/active Codex workers in this conversation (all workers when conversation metadata is unavailable). Use scope: "all" to include other and unknown conversations. Pass jobId to inspect one worker regardless of scope, with its full Evidence-First Report v2 (commandsRan, touchedFiles, pendingQuestion, summary, token usage).',
+        'List recent/active workers in this conversation (all workers when conversation metadata is unavailable). Use scope: "all" to include other and unknown conversations. Pass jobId to inspect one worker regardless of scope, with its full Evidence-First Report v2 (commandsRan, touchedFiles, pendingQuestion, summary, token usage).',
       inputSchema: {
         jobId: z.string().optional().describe("Optional job ID, worker name, or thread ID to inspect in detail."),
         scope: z.enum(["conversation", "all"]).optional().describe("List workers for this root conversation or all conversations."),
@@ -364,19 +403,19 @@ export function createAntiFugatoServer(options = {}) {
           return toolOk(formatReportText(res.report), res.report);
         }
         const lines = [
-          `Codex workers: ${res.counts.running} running, ${res.counts.needsAnswer} needs_answer, ${res.counts.completed} completed, ${res.counts.failed} failed, ${res.counts.cancelled} cancelled.`,
+          `workers: ${res.counts.running} running, ${res.counts.needsAnswer} needs_answer, ${res.counts.completed} completed, ${res.counts.failed} failed, ${res.counts.cancelled} cancelled.`,
           `Scope: ${res.scope}. ${countLabel(res.otherConversations, "worker")} excluded by conversation.` +
             (res.scope === "conversation" ? ' Use scope: "all" to include other and unknown conversations.' : "")
         ];
         if (res.jobs.length === 0) {
-          lines.push("No Codex workers in this scope.");
+          lines.push("No workers in this scope.");
         } else {
           lines.push("");
           for (const j of res.jobs.slice(0, 15)) {
             const q = j.hasPendingQuestion ? ` · ⚠ asks(${j.pendingQuestion.id})` : "";
             const files = j.touchedFileCount ? ` · ${j.touchedFileCount} files` : "";
             const cmds = j.commandCount ? ` · ${j.commandCount} cmds` : "";
-            lines.push(`- **${j.workerName}** (\`${j.id}\`) [${j.status}] ${j.model ?? ""}/${j.effort ?? ""}${cmds}${files}${q}`);
+            lines.push(`- **${j.workerName}** (\`${j.id}\`) [${j.status}] ${j.backend ?? "codex"} · ${j.model ?? ""}/${j.effort ?? ""}${cmds}${files}${q}`);
           }
         }
         return toolOk(lines.join("\n"), res);
@@ -386,11 +425,11 @@ export function createAntiFugatoServer(options = {}) {
     }
   );
 
-  server.registerTool(
+  registerWorker(
     "codex_cancel",
     {
-      title: "Cancel Codex Worker",
-      description: "Interrupt and stop an active Codex worker cleanly (preserves its thread and any edits already made).",
+      title: "Cancel Worker",
+      description: "Interrupt and stop an active worker cleanly (preserves its thread and any edits already made).",
       inputSchema: {
         jobId: z.string().min(1).describe("Job ID or worker name to cancel.")
       }
@@ -408,17 +447,17 @@ export function createAntiFugatoServer(options = {}) {
     }
   );
 
-  server.registerTool(
+  registerWorker(
     "codex_models",
     {
-      title: "List Codex Models & Role Presets",
-      description: "Query live advertised models from the local Codex CLI and display Anti-Fugato's built-in role routing table.",
-      inputSchema: {}
+      title: "List Worker Models & Role Presets",
+      description: "Inspect backend model choices and role routing. Claude returns CLI aliases, Gemini and Codex use live model lists.",
+      inputSchema: { backend, cwd: z.string().optional() }
     },
-    async () => {
+    async args => {
       try {
-        const data = await runtime.listModels();
-        const lines = ["### Advertised Codex Models"];
+        const data = await runtime.listModels(args.backend, args.cwd);
+        const lines = [`### ${data.backend} models`, data.source || "Advertised by CLI"];
         for (const m of data.models) {
           lines.push(`- \`${m.id}\`${m.isDefault ? " *(default)*" : ""} — efforts: ${m.efforts.join(", ") || "default"}`);
         }
@@ -433,7 +472,7 @@ export function createAntiFugatoServer(options = {}) {
     }
   );
 
-  server.registerTool(
+  registerWorker(
     "codex_journal",
     {
       title: "Read or Append Run Journal",
@@ -445,8 +484,11 @@ export function createAntiFugatoServer(options = {}) {
         type: z.enum(["goal", "verdict", "decision", "note"]).optional().describe("Entry category when action=add."),
         title: z.string().optional().describe("Short title when action=add."),
         body: z.string().optional().describe("Detailed criteria, evidence, or verdict notes when action=add."),
-        jobIds: z.array(z.string()).optional().describe("Linked Codex job IDs."),
-        verdict: z.enum(["accepted", "reworked", "rejected", "pending"]).optional().describe("Acceptance verdict when type=verdict.")
+        jobIds: z.array(z.string()).optional().describe("Linked worker job IDs."),
+        mode: z.enum(["pair","duel","ultra","roundtable"]).optional(),
+        criteria: z.number().int().nonnegative().optional().describe("Count of acceptance criteria."),
+        closed: z.enum(["passed","blocked","abandoned"]).optional(),
+        verdict: z.enum(["accepted", "reworked", "rework", "reassigned", "rejected", "pending"]).optional().describe("Acceptance verdict when type=verdict.")
       }
     },
     async (args, extra) => {
@@ -461,7 +503,9 @@ export function createAntiFugatoServer(options = {}) {
           });
           return toolOk(`Recorded journal entry \`${entry.id}\` (${entry.type}): ${entry.title || entry.body.slice(0, 80)}`, entry);
         }
-        const entries = runtime.store.getJournal(args.cwd || null).slice(0, 20);
+        const viewer = requestConversation(extra);
+        const entries = runtime.store.getJournal(args.cwd || null)
+          .filter(e => !viewer || e.conversation?.rootId === viewer.rootId).slice(0, 20);
         if (entries.length === 0) {
           return toolOk("Run Journal is empty.", { entries: [] });
         }
@@ -488,7 +532,7 @@ export function createAntiFugatoServer(options = {}) {
     {
       title: "Start Roundtable Forum",
       description:
-        "Create a new Anti-Fugato Roundtable room with sealed opening round and epistemic personas (conjecturer, critic, steward, improver, integrator, calibrator). Supports mixing Codex workers and Antigravity Gemini subagents in the same forum.",
+        "Create a new Fugato Roundtable room with sealed opening round and epistemic personas (conjecturer, critic, steward, improver, integrator, calibrator). Supports mixing Claude, Codex and Gemini seats in the same forum.",
       inputSchema: {
         goal: z.string().min(1).describe("Complete goal, constraints, and acceptance criteria for the roundtable."),
         title: z.string().optional().describe("Optional short title for the room."),
@@ -496,9 +540,9 @@ export function createAntiFugatoServer(options = {}) {
         intensity: z.enum(INTENSITY_IDS).optional().describe("Roster preset: light (2), standard (3, default), deep (5), or full (6)."),
         roles: z.array(z.enum(PERSONA_IDS)).optional().describe("Optional explicit subset of personas overriding intensity."),
         seats: z
-          .record(z.enum(PERSONA_IDS), z.enum(["codex", "antigravity"]))
+          .record(z.enum(PERSONA_IDS), z.enum(BACKENDS))
           .optional()
-          .describe("Optional per-persona backend assignment (defaults to codex; assign 'antigravity' for Gemini subagent seats).")
+          .describe("Optional per-persona assignment. Use the host name for a native seat.")
       }
     },
     async (args, extra) => {
@@ -512,11 +556,7 @@ export function createAntiFugatoServer(options = {}) {
             m => `- **${m.name}** (${m.title} / ${m.label}) · backend: \`${m.backend}\` · role: \`${m.role}\` (${m.effort})`
           ),
           "",
-          "**Next:** Dispatch each Codex seat with `codex_start(..., roundtableRoomId=\"" +
-            room.roomId +
-            "\", roundtableMember=\"<seat>\")` and each Antigravity seat via `invoke_subagent` calling `forum_read` / `forum_post(..., asMember=\"<seat>\")`. Open `codex_open_live(focusRoomId=\"" +
-            room.roomId +
-            "\")` to watch live."
+          `Dispatch external seats via ${prefix}_start with roundtableRoomId="${room.roomId}" and roundtableMember. Use native ${runtime.host} seats via forum_read / forum_post with asMember. Watch via ${prefix}_open_live.`
         ];
         return toolOk(lines.join("\n"), room);
       } catch (err) {
@@ -609,6 +649,7 @@ export function createAntiFugatoServer(options = {}) {
       description: "Close an open Roundtable room and optionally append the chair's final acceptance decision.",
       inputSchema: {
         roomId: z.string().min(1).describe("Roundtable room ID (rt-...)."),
+        candidate: z.number().int().positive().optional().describe("Candidate post number to accept. Requires a finding from another member."),
         decisionTitle: z.string().max(160).optional().describe("Headline for the closing chair decision."),
         decisionBody: z.string().max(4000).optional().describe("Accepted candidate, supporting evidence, rejected alternatives, and remaining dissent."),
         refs: z.array(z.string().max(512)).max(16).optional().describe("Supporting references.")
@@ -628,26 +669,26 @@ export function createAntiFugatoServer(options = {}) {
   );
 
   // ---------------------------------------------------------------------------
-  // MCP App Entrypoint Tool (opens / refreshes the Codex Live side pane)
+  // MCP App Entrypoint Tool (opens / refreshes the Fugato Live side pane)
   // ---------------------------------------------------------------------------
-  server.registerTool(
+  registerWorker(
     "codex_open_live",
     {
-      title: "Codex Live",
+      title: "Fugato Live",
       description:
-        "Open or refresh the interactive Codex Live side pane showing the shared Workers + Roundtables timeline, real-time commands, touched files, pending ask_parent questions, roundtable forum threads, token usage, and run journal at zero model token cost.",
+        "Open or refresh the interactive Fugato Live side pane showing the shared Workers + Roundtables timeline, real-time commands, touched files, pending ask_parent questions, roundtable forum threads, token usage, and run journal at zero model token cost.",
       inputSchema: {
         focusJobId: z.string().optional().describe("Optional job ID or worker name to pre-select in the live pane."),
         focusRoomId: z.string().optional().describe("Optional roundtable room ID to pre-select in the live pane.")
       },
       _meta: {
         ui: { resourceUri: LIVE_APP_URI },
-        "com.google.antigravity/ui": {
+        ...(!codexHost && { "com.google.antigravity/ui": {
           entrypoints: [
-            { type: "aux_pane", title: "Codex Live" },
-            { type: "global", title: "Codex Live" }
+            { type: "aux_pane", title: "Fugato Live" },
+            { type: "global", title: "Fugato Live" }
           ]
-        }
+        } })
       }
     },
     async (args, extra) => {
@@ -655,10 +696,10 @@ export function createAntiFugatoServer(options = {}) {
       const state = runtime.getLiveState({ viewer });
       const scoped = state.scopedCounts;
       const summary = scoped
-        ? `Codex Live opened: this conversation has ${scoped.running} running, ${scoped.needsAnswer} waiting for an answer, ` +
+        ? `Fugato Live · this conversation has ${scoped.running} running, ${scoped.needsAnswer} waiting for an answer, ` +
           `${countLabel(scoped.openRooms, "open roundtable")} (${countLabel(scoped.total, "worker")}); ` +
           `${countLabel(state.counts.total - scoped.total, "more worker")} in other conversations.`
-        : `Codex Live opened (${state.counts.running} running, ${state.counts.needsAnswer} waiting for answer, ${state.counts.openRooms} open roundtables, ${state.counts.total} workers).`;
+        : `Fugato Live (${state.counts.running} running, ${state.counts.needsAnswer} waiting for answer, ${state.counts.openRooms} open roundtables, ${state.counts.total} workers).`;
       return toolOk(summary, {
         ...state,
         focusJobId: runtime.resolveJob(args?.focusJobId, viewer)?.id ?? args?.focusJobId ?? null,
@@ -675,8 +716,8 @@ export function createAntiFugatoServer(options = {}) {
   server.registerTool(
     "app_poll_state",
     {
-      title: "Poll Codex Live State",
-      description: "App-only poll endpoint for the Codex Live MCP App.",
+      title: "Poll Fugato Live State",
+      description: "App-only poll endpoint for the Fugato Live MCP App.",
       inputSchema: {},
       _meta: APP_ONLY_META
     },
@@ -689,7 +730,7 @@ export function createAntiFugatoServer(options = {}) {
   server.registerTool(
     "app_report_host_context",
     {
-      title: "Report Codex Live Host Context",
+      title: "Report Fugato Live Host Context",
       description: "App-only diagnostics: records the MCP App host context shape once per pane load.",
       inputSchema: {
         context: z.record(z.string(), z.unknown()).optional()
@@ -716,7 +757,7 @@ export function createAntiFugatoServer(options = {}) {
     "app_answer_question",
     {
       title: "Answer Question From Live Pane",
-      description: "App-only tool allowing the user to answer a pending ask_parent question directly from Codex Live.",
+      description: "App-only tool allowing the user to answer a pending ask_parent question directly from Fugato Live.",
       inputSchema: {
         jobId: z.string().min(1),
         questionId: z.string().min(1),
@@ -738,7 +779,7 @@ export function createAntiFugatoServer(options = {}) {
     "app_steer_worker",
     {
       title: "Steer Worker From Live Pane",
-      description: "App-only tool allowing the user to send mid-turn steering from Codex Live.",
+      description: "App-only tool allowing the user to send mid-turn steering from Fugato Live.",
       inputSchema: {
         jobId: z.string().min(1),
         message: z.string().min(1)
@@ -759,7 +800,7 @@ export function createAntiFugatoServer(options = {}) {
     "app_continue_worker",
     {
       title: "Continue Worker Thread From Live Pane",
-      description: "App-only tool allowing the user to send a follow-up prompt on a completed Codex thread from Codex Live.",
+      description: "App-only tool allowing the user to send a follow-up prompt on a completed worker session from Fugato Live.",
       inputSchema: {
         jobId: z.string().min(1),
         prompt: z.string().min(1)
@@ -780,7 +821,7 @@ export function createAntiFugatoServer(options = {}) {
     "app_cancel_worker",
     {
       title: "Cancel Worker From Live Pane",
-      description: "App-only tool allowing the user to cancel an active Codex worker from Codex Live.",
+      description: "App-only tool allowing the user to cancel an active worker from Fugato Live.",
       inputSchema: {
         jobId: z.string().min(1)
       },
@@ -800,7 +841,7 @@ export function createAntiFugatoServer(options = {}) {
     "app_forum_post",
     {
       title: "Post Chair Decision or Note From Live Pane",
-      description: "App-only tool allowing the user (Chair) to post a decision, question, or comment in a Roundtable directly from Codex Live.",
+      description: "App-only tool allowing the user (Chair) to post a decision, question, or comment in a Roundtable directly from Fugato Live.",
       inputSchema: {
         roomId: z.string().min(1),
         kind: z.enum(EVENT_KINDS),
@@ -832,7 +873,7 @@ export function createAntiFugatoServer(options = {}) {
     "app_forum_close",
     {
       title: "Close Roundtable From Live Pane",
-      description: "App-only tool allowing the user (Chair) to close a Roundtable room from Codex Live.",
+      description: "App-only tool allowing the user (Chair) to close a Roundtable room from Fugato Live.",
       inputSchema: {
         roomId: z.string().min(1),
         decisionBody: z.string().max(4000).optional()

@@ -178,7 +178,10 @@ export function summarizeJobForIndex(job) {
     kind: job.kind ?? "task",
     status: job.status,
     role: job.role ?? null,
-    model: job.model ?? null,
+    host: job.host ?? "antigravity",
+    backend: job.backend ?? "codex",
+    title: job.title ?? null,
+    model: job.actualModel || job.model || null,
     effort: job.effort ?? null,
     sandbox: job.sandbox ?? null,
     cwd: job.cwd ?? null,
@@ -455,6 +458,9 @@ export class StateStore {
       title: String(entry.title || "").slice(0, 200),
       body: String(entry.body || "").slice(0, 8000),
       jobIds: Array.isArray(entry.jobIds) ? entry.jobIds.slice(0, 20) : [],
+      mode: entry.mode ?? null,
+      criteria: entry.criteria ?? null,
+      closed: entry.closed ?? null,
       verdict: entry.verdict ?? null // accepted | reworked | rejected | pending
     };
     entries.unshift(record);

@@ -1,41 +1,24 @@
 ---
 name: codex-roundtable
-description: Chair a structured cross-model Roundtable (圆桌会议) with persistent epistemic personas (conjecturer, critic, steward, improver, integrator, calibrator) sharing a public threaded forum with sealed opening round. Supports mixing OpenAI Codex workers and Antigravity Gemini subagents in the exact same room, monitored live in Codex Live.
+description: Chair a sealed cross-model roundtable with up to six personas, threaded challenges and a reviewed final candidate.
 ---
 
-# Anti-Fugato Roundtable Workflow
+## Roundtable
 
-Use **Roundtable** for open-ended architecture decisions, hard root-cause investigations, or design explorations where multiple independent perspectives and genuine falsification beat a single thread.
+Use `forum_start` with a goal, constraints, numbered criteria, cwd and explicit seat map. Choose `light` (improver, critic), `standard` (conjecturer, critic, improver), `deep` (adds integrator and steward), `full` (adds calibrator), or a unique subset in `roles`. Keep at least two seats for a reviewed selection. Use `codex_open_live(focusRoomId=roomId)` in an MCP Apps host.
 
-## Seated Personas & Intensities
+- The conjecturer proposes testable explanations, the critic attacks assumptions, the steward reproduces evidence, the improver builds a bounded candidate, the integrator reconciles the best findings, and the calibrator states uncertainty and reopening conditions.
+- Send every external seat the goal, ownership and criteria through `codex_start` with `roundtableRoomId` and `roundtableMember`. The stored seat selects the provider. Override its model and effort explicitly when needed. For a native seat, the host delegates with instructions to call `forum_read` and `forum_post` using that exact `asMember`. Never post a member's opinion as chair.
+- Keep openings independent. Each member posts a first record before reading peers. The chair reads without `asMember`. Use `after` for incremental reads, `replyTo` for direct replies, and `thread` for a topic. External workers use the bound bridge with `reply_to`. Distinguish hypotheses, drafts and observed results in `label`.
+- Send targeted follow-ups to the same workers. Require a member's `candidate` and another member's subsequent `finding` replying directly to that post. Independently verify the references. Call `forum_close` with `candidate` set to that sequence number and a `decisionBody` explaining evidence, tradeoffs and remaining dissent. If there is no reviewed winner, close without selecting one and record a blocked outcome.
 
-| Intensity | Seats | Best for |
-| --- | --- | --- |
-| `light` | `improver`, `critic` (2) | Quick hypothesis + targeted counter-check |
-| `standard` *(default)* | `conjecturer`, `critic`, `improver` (3) | Balanced exploration, critique, and delivery |
-| `deep` | `conjecturer`, `critic`, `improver`, `integrator`, `steward` (5) | High-stakes designs or thorny multi-subsystem bugs |
-| `full` | All 6 (adds `calibrator`) | Complex research & long-horizon architecture |
+## Host and dispatch
 
-## Chair Procedure
+Antigravity chairs. The default external backend is `codex` via app-server. Use `backend="claude"` for Claude Code print mode. Gemini is native to Antigravity. Prefer `codex-worker` or `claude-worker` for native isolation and relay, or use `codex_start` directly for a bound seat or a single job. A separate branch workspace protects overlapping writers. Native Codex review is also available with `mode="native"` and no focus. Example seat map: `{"conjecturer":"antigravity","critic":"claude","improver":"codex"}`.
 
-1. **Open the Room & Live Pane**
-   - Call `forum_start({ goal, title, cwd, intensity, roles?, seats? })`.
-   - Use `seats` to mix backends freely (e.g. `{ conjecturer: "antigravity", critic: "codex", improver: "codex" }`).
-   - Call `codex_open_live({ focusRoomId: roomId })` so the user can watch both the shared timeline and the threaded forum live in the side pane.
-
-2. **Sealed Opening Round (Parallel & Independent)**
-   - State the goal, constraints, and acceptance criteria clearly — hold back strong personal technical preferences until members post their independent first records.
-   - Dispatch all seats in parallel:
-     - **Codex seats**: call `codex_start` (or `invoke_subagent("codex-worker", ...)`) with `roundtableRoomId: roomId` and `roundtableMember: "<seat>"`. Codex automatically receives `forum_read` and `forum_post` via the parent bridge.
-     - **Antigravity (Gemini) seats**: dispatch `invoke_subagent(TypeName: "research" | "self", ...)` instructing the subagent to call `forum_read(roomId, asMember="<seat>")` and `forum_post(roomId, asMember="<seat>", ...)`!
-   - Peer posts remain **sealed** for each member until that member posts their own `first record` (`initial: true`).
-
-3. **Threaded Exchange & Verification**
-   - Read the forum as Chair (`forum_read({ roomId })`) once first records land.
-   - Direct follow-ups via `codex_continue` / `send_message` so members engage with rival hypotheses, run discriminating experiments (`finding`), and deliver concrete `candidate` posts with checkable `refs` (`file:line`, commit, branch).
-   - Ensure any finalist `candidate` receives an independent `finding` check from a **non-author** seat (especially `critic` or `steward`).
-
-4. **Close by Evidence-Based Decision**
-   - Verify the winning candidate's evidence (`commandsRan` + actual diff).
-   - Call `forum_close({ roomId, decisionTitle, decisionBody, refs })` recording the accepted candidate, supporting evidence, rejected alternatives, and any remaining dissent.
-   - Optionally mirror the final decision into `codex_journal`.
+- Use `codex_mode(action="status")` for a saved preference. Apply `on` or `off` only when requested. Keep one-shot choices local to the task. Persist `mode` and any requested Ultra depth and worker limit or Duel rounds with `action="on"`. Control-only requests start no work.
+- Record `codex_journal(action="add", type="goal", mode="roundtable", title=shortGoal, criteria=count, body=numberedChecks)`. Use short non-sensitive labels for the journal and every job's `title`. Herdr and the phone display these labels.
+- Call `codex_start` with `backend`, absolute `cwd`, `title`, `role` and a self-contained `prompt`. Workers receive their own brief, not the chair's chat. Include context, ownership, exclusions and verifiable checks. Use `scan`, `investigate`, `review` or `verify` for inspection. Claude's read-only profile excludes shell and write tools. Claude's workspace-write profile offers confined workspace tools and CLI-managed Bash permissions. Neither profile creates an OS sandbox.
+- Save the returned job ID. Wait with `codex_wait` in bounded intervals. For `needs_answer` inspect the exact question and send `codex_answer` with its job ID and current question ID. For action approvals review the complete operation, scope and user authorization. Use an offered answer or `Deny: <reason>`. Never broaden permissions to get past a denial.
+- Use `codex_steer` only on running jobs, then check receipt and delivery. Claude reads queued stream messages. Gemini picks up notes at its next bridge response or eligible denial recovery. Inspect unconfirmed steering before resending. Use `codex_continue` for a completed thread and `codex_cancel` to stop it. Keep provider and tool profile fixed.
+- Read `codex_status(jobId=..., includeDetails=true)`. Compare observed commands, actual files and independent checks with the criteria. An omitted exit code remains unknown. Record `type="verdict"` with `jobIds` and `verdict="accepted"`, `"rework"` or `"reassigned"`. Mark the final journal entry `closed="passed"`, `"blocked"` or `"abandoned"` only after the entire run ends.

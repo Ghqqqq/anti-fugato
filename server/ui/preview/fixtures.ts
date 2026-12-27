@@ -66,7 +66,8 @@ const hopper: Json = {
   kind: "task",
   status: "needs_answer",
   role: "implement",
-  model: "gpt-6.2-sol",
+  backend: "claude",
+  model: "sonnet",
   effort: "high",
   sandbox: "workspace-write",
   cwd: CWD,
@@ -166,9 +167,10 @@ const curie: Json = {
   kind: "task",
   status: "running",
   role: "investigate",
-  model: "gpt-6.2-sol",
+  backend: "antigravity",
+  model: "gemini-4-neon",
   effort: "high",
-  sandbox: "read-only",
+  sandbox: "danger-full-access",
   cwd: CWD,
   threadId: "thr_01JX9CURIE",
   turnCount: 2,
@@ -202,8 +204,8 @@ const room: Json = {
   totalTokens: 98400,
   members: [
     { name: "conjecturer", title: "Conjecturer", backend: "codex", role: "investigate", status: "completed", initialPostedAt: ago(520), tokens: 24100, latestJobId: null },
-    { name: "critic", title: "Critic", backend: "codex", role: "investigate", status: "running", initialPostedAt: ago(470), tokens: 27400, latestJobId: "job-curie" },
-    { name: "steward", title: "Steward", backend: "antigravity", role: "review", status: "idle", initialPostedAt: ago(430), tokens: 0, latestJobId: null },
+    { name: "critic", title: "Critic", backend: "antigravity", role: "investigate", status: "running", initialPostedAt: ago(470), tokens: 27400, latestJobId: "job-curie" },
+    { name: "steward", title: "Steward", backend: "claude", role: "review", status: "idle", initialPostedAt: ago(430), tokens: 0, latestJobId: null },
     { name: "calibrator", title: "Calibrator", backend: "antigravity", role: "verify", status: "idle", initialPostedAt: null, tokens: 0, latestJobId: null }
   ],
   timeline: [],
@@ -252,6 +254,10 @@ export const FIXTURES: Record<string, Json> = {
     scopedCounts: counts([], [])
   }),
   unscoped: build([noether, hopper, lovelace, turing], [], { viewer: null, scopedCounts: null }),
+  approval: build([{ ...hopper, activity: hopper.activity.slice(0, -1), pendingQuestion: {
+    id: "q-approval", kind: "action-approval", question: "Allow Claude to run in the ledger workspace?\nnpm test -- tests/export.test.ts",
+    options: ["Allow once", "Deny"], expiresAt: ago(-300)
+  } }, noether, curie], [room], { focusJobId: "job-hopper" }),
   ask: build([hopper, noether, lovelace], [], { focusJobId: "job-hopper" }),
   done: build([lovelace, noether, turing], [], { focusJobId: "job-lovelace" }),
   failed: build([turing, lovelace], [], { focusJobId: "job-turing" }),

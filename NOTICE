@@ -10,3 +10,8 @@ Core ideas adapted for Antigravity include evidence-first worker reporting (sepa
 observed command execution from model claims), role-based Codex model/effort routing,
 parent-bridge mid-turn Q&A (`ask_parent`), read-only & adversarial review workflows,
 and read-only live activity observation.
+
+The server/fugato directory and the fake-agy test peer include material from
+Ghqqqq/fugato 1.13.0 (d6ca855), Copyright 2026 OpenAI, Apache-2.0.
+Changes adapt ACP session admission, steering, permission review, workspace
+tools and worker reports to this plugin's MCP runtime. See server/fugato/NOTICE.

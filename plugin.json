@@ -1,9 +1,9 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "anti-fugato",
-  "displayName": "Anti-Fugato (Codex Orchestration)",
-  "version": "0.3.3",
-  "description": "Orchestrate local OpenAI Codex workers and cross-model Roundtables inside Antigravity with native-subagent ergonomics, evidence-first reports, mid-turn Q&A/steering, and the Codex Live side pane.",
+  "displayName": "Anti-Fugato",
+  "version": "0.4.0",
+  "description": "Run Claude Code and Codex workers from Antigravity with Fugato Live, evidence reports and mixed roundtables.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "Ghqqqq",
@@ -13,7 +13,7 @@
   "repository": "https://github.com/Ghqqqq/anti-fugato",
   "suggestedPrompts": [
     "Have Codex do an adversarial review of my uncommitted changes",
-    "Start a cross-model Roundtable with Codex and Gemini seats to evaluate this design",
-    "Pair with Codex to fix the failing tests and verify with real command evidence"
+    "Start a Roundtable with Claude, Codex and Gemini to evaluate this design",
+    "Pair with Claude to fix the failing tests and inspect the evidence"
   ]
 }

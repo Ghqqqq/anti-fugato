@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 import { createRequire as __afCreateRequire } from "node:module"; const require = __afCreateRequire(import.meta.url);
 
+// server/lib/bridge-definitions.mjs
+import { WORKSPACE_READ_TOOLS } from "../fugato/workspace-read-tools.mjs";
+import { WORKSPACE_WRITE_TOOLS } from "../fugato/workspace-write-tools.mjs";
+
 // server/parent-bridge-mcp.mjs
 import net from "node:net";
 import process from "node:process";
@@ -77,7 +81,7 @@ if (!ipcSocketPath || !ipcToken) {
 }
 var ASK_PARENT_TOOL = {
   name: "ask_parent",
-  description: "Ask the parent orchestrator (Antigravity) a concise question when blocked by genuine ambiguity, missing requirements, or a decision outside your assigned scope. Execution pauses in the current turn until the parent replies.",
+  description: "Ask the parent orchestrator a concise question when blocked by genuine ambiguity, missing requirements, or a decision outside your assigned scope. Execution pauses in the current turn until the parent replies.",
   inputSchema: {
     type: "object",
     required: ["question"],
@@ -90,7 +94,7 @@ var ASK_PARENT_TOOL = {
     additionalProperties: false
   },
   annotations: {
-    title: "Ask Parent Agent (Antigravity)",
+    title: "Ask Parent Agent",
     readOnlyHint: true,
     destructiveHint: false,
     idempotentHint: false,
@@ -99,7 +103,7 @@ var ASK_PARENT_TOOL = {
 };
 var FORUM_READ_TOOL = {
   name: "forum_read",
-  description: "Read posts in your bound Anti-Fugato Roundtable forum. Peer posts stay sealed until you submit your independent initial record via forum_post.",
+  description: "Read posts in your bound Fugato Roundtable forum. Peer posts stay sealed until you submit your independent initial record via forum_post.",
   inputSchema: {
     type: "object",
     properties: {
@@ -120,7 +124,7 @@ var FORUM_READ_TOOL = {
 };
 var FORUM_POST_TOOL = {
   name: "forum_post",
-  description: "Post an entry to your bound Anti-Fugato Roundtable forum as your seated persona. First post unseals peer posts. Only the chair may post `decision`.",
+  description: "Post an entry to your bound Fugato Roundtable forum as your seated persona. First post unseals peer posts. Only the chair may post `decision`.",
   inputSchema: {
     type: "object",
     required: ["kind", "body"],
@@ -144,7 +148,9 @@ var FORUM_POST_TOOL = {
     openWorldHint: false
   }
 };
+var exposed = process.env.FUGATO_BRIDGE_TOOLS?.split(",");
 function availableTools() {
+  if (exposed) return [ASK_PARENT_TOOL, FORUM_READ_TOOL, FORUM_POST_TOOL, ...WORKSPACE_READ_TOOLS, ...WORKSPACE_WRITE_TOOLS].filter((t) => exposed.includes(t.name));
   return boundRoomId && boundMemberName ? [ASK_PARENT_TOOL, FORUM_READ_TOOL, FORUM_POST_TOOL] : [ASK_PARENT_TOOL];
 }
 function send(msg) {
@@ -173,7 +179,7 @@ function sendIpc(payload, timeoutMs = 15e3) {
     timer.unref?.();
     socket.on("error", (err) => finish(new Error(`Parent IPC failed: ${err.message}`)));
     socket.on("connect", () => {
-      socket.write(`${JSON.stringify({ token: ipcToken, ...payload })}
+      socket.write(`${JSON.stringify({ token: ipcToken, jobId: boundJobId, ...payload })}
 `, "utf8");
     });
     socket.setEncoding("utf8");
@@ -184,8 +190,15 @@ function sendIpc(payload, timeoutMs = 15e3) {
         const line = buffer.slice(0, idx);
         try {
           const reply = JSON.parse(line);
-          if (reply.ok) finish(null, reply);
-          else finish(new Error(reply.error || "Parent IPC request failed."));
+          if (reply.ok) {
+            if (reply.notes?.length) {
+              const text = "\n[Parent steering]\n" + reply.notes.join("\n");
+              if (reply.result) reply.result.content.push({ type: "text", text });
+              else if (reply.answer) reply.answer += text;
+              else reply.text += text;
+            }
+            finish(null, reply);
+          } else finish(new Error(reply.error || "Parent IPC request failed."));
         } catch (err) {
           finish(new Error(`Invalid IPC reply: ${err.message}`));
         }
@@ -217,6 +230,17 @@ async function handleRequest(msg) {
     const toolName = params?.name;
     const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
     const meta = params?._meta && typeof params._meta === "object" ? params._meta : {};
+    if (exposed && !exposed.includes(toolName)) {
+      return send({ id, result: { isError: true, content: [{ type: "text", text: "Tool is outside this worker profile." }] } });
+    }
+    if (exposed && toolName.startsWith("workspace_")) {
+      try {
+        const reply = await sendIpc({ type: "workspace", name: toolName, args });
+        return send({ id, result: reply.result });
+      } catch (err) {
+        return send({ id, result: { isError: true, content: [{ type: "text", text: err.message }] } });
+      }
+    }
     if (toolName === "ask_parent") {
       const question = typeof args.question === "string" ? args.question.trim() : "";
       if (!question) {

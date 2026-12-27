@@ -3259,8 +3259,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path10) {
-      let input = path10;
+    function removeDotSegments(path13) {
+      let input = path13;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -3334,11 +3334,11 @@ var require_utils = __commonJS({
       }
       return output.join("");
     }
-    function removeDotSegmentsRelative(path10) {
-      if (path10 === "" || path10[0] === "/") {
-        return removeDotSegments(path10);
+    function removeDotSegmentsRelative(path13) {
+      if (path13 === "" || path13[0] === "/") {
+        return removeDotSegments(path13);
       }
-      const segments = path10.split("/");
+      const segments = path13.split("/");
       const last = segments.length - 1;
       const output = [];
       let trailingDirectory = false;
@@ -3701,8 +3701,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path10 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path10 && path10 !== "/" ? path10 : void 0;
+        const path13 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path13 && path13 !== "/" ? path13 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -7239,12 +7239,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs9, exportName) {
+    function addFormats(ajv, list, fs11, exportName) {
       var _a;
       var _b;
       (_a = (_b = ajv.opts.code).formats) !== null && _a !== void 0 ? _a : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs9[f]);
+        ajv.addFormat(f, fs11[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -7253,8 +7253,8 @@ var require_dist = __commonJS({
 });
 
 // server/index.mjs
-import fs8 from "node:fs";
-import path9 from "node:path";
+import fs10 from "node:fs";
+import path12 from "node:path";
 import process7 from "node:process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
@@ -7736,8 +7736,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path10, errorMaps, issueData } = params;
-  const fullPath = [...path10, ...issueData.path || []];
+  const { data, path: path13, errorMaps, issueData } = params;
+  const fullPath = [...path13, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -7853,11 +7853,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path10, key) {
+  constructor(parent, value, path13, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path10;
+    this._path = path13;
     this._key = key;
   }
   get path() {
@@ -11495,10 +11495,10 @@ function assignProp(target, prop, value) {
     configurable: true
   });
 }
-function getElementAtPath(obj, path10) {
-  if (!path10)
+function getElementAtPath(obj, path13) {
+  if (!path13)
     return obj;
-  return path10.reduce((acc, key) => acc?.[key], obj);
+  return path13.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -11818,11 +11818,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path10, issues) {
+function prefixIssues(path13, issues) {
   return issues.map((iss) => {
     var _a;
     (_a = iss).path ?? (_a.path = []);
-    iss.path.unshift(path10);
+    iss.path.unshift(path13);
     return iss;
   });
 }
@@ -15235,11 +15235,11 @@ function normalizeObjectSchema(schema) {
   }
   return void 0;
 }
-function getDotPath(path10) {
-  if (path10.length === 0) {
+function getDotPath(path13) {
+  if (path13.length === 0) {
     return "object root";
   }
-  return path10.reduce((acc, seg, index) => {
+  return path13.reduce((acc, seg, index) => {
     if (index === 0) {
       return String(seg);
     }
@@ -21567,29 +21567,670 @@ var StdioServerTransport = class {
   }
 };
 
+// server/lib/session-mode.mjs
+import path2 from "node:path";
+import { createHash } from "node:crypto";
+
+// server/lib/state-store.mjs
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { performance } from "node:perf_hooks";
+import process3 from "node:process";
+var MAX_INDEX_JOBS = 200;
+var MAX_ACTIVITY_ENTRIES = 500;
+var MAX_JOURNAL_ENTRIES = 100;
+function ensureDir(dirPath) {
+  fs.mkdirSync(dirPath, { recursive: true });
+}
+function atomicWriteJson(filePath, data) {
+  ensureDir(path.dirname(filePath));
+  const tmpPath = `${filePath}.tmp.${process3.pid}.${crypto.randomBytes(4).toString("hex")}`;
+  try {
+    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
+`, { encoding: "utf8", mode: 384 });
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+    }
+    throw err;
+  }
+}
+var LOCK_STALE_MS = 1e4;
+var LOCK_WAIT_MS = 2e3;
+var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["completed", "failed", "cancelled"]);
+var ACTIVE_STATUSES = /* @__PURE__ */ new Set(["queued", "running", "needs_answer"]);
+var sleepCell = new Int32Array(new SharedArrayBuffer(4));
+var LockBusyError = class extends Error {
+  constructor(lockPath) {
+    super("Anti-Fugato state is busy in another process; try again in a moment.");
+    this.name = "LockBusyError";
+    this.code = "ELOCKBUSY";
+    this.lockPath = lockPath;
+  }
+};
+var heldLocks = /* @__PURE__ */ new Set();
+function sleepSync(ms) {
+  Atomics.wait(sleepCell, 0, 0, ms);
+}
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process3.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+function lockAbandoned(lockPath, stat, confirmed) {
+  let holder = NaN;
+  try {
+    holder = Number.parseInt(fs.readFileSync(lockPath, "utf8"), 10);
+  } catch {
+  }
+  const known = Number.isInteger(holder) && holder > 0;
+  if (known && !pidAlive(holder)) return true;
+  return confirmed && Date.now() - stat.mtimeMs > LOCK_STALE_MS * (known ? 6 : 1);
+}
+function reapLock(lockPath, ino) {
+  const tombstone = `${lockPath}.reap.${process3.pid}.${crypto.randomBytes(8).toString("hex")}`;
+  fs.renameSync(lockPath, tombstone);
+  try {
+    let moved;
+    try {
+      moved = fs.statSync(tombstone);
+    } catch {
+    }
+    if (moved?.ino !== ino) {
+      try {
+        fs.linkSync(tombstone, lockPath);
+      } catch (err) {
+        if (err?.code !== "EEXIST") throw err;
+      }
+    }
+  } finally {
+    fs.rmSync(tombstone, { force: true });
+  }
+}
+function withFileLock(lockPath, fn, { waitMs = LOCK_WAIT_MS, onTimeout = "run" } = {}) {
+  if (heldLocks.has(lockPath)) return fn();
+  ensureDir(path.dirname(lockPath));
+  const deadline = performance.now() + waitMs;
+  const confirmMs = Math.max(1e3, waitMs / 2);
+  let observed = null;
+  let fd = null;
+  do {
+    try {
+      fd = fs.openSync(lockPath, "wx", 384);
+      fs.writeSync(fd, `${process3.pid}
+`);
+      break;
+    } catch (err) {
+      if (fd !== null) break;
+      if (err?.code === "EEXIST") {
+        try {
+          const stat = fs.statSync(lockPath);
+          const now = performance.now();
+          if (observed?.ino !== stat.ino) observed = { ino: stat.ino, since: now };
+          if (lockAbandoned(lockPath, stat, now - observed.since >= confirmMs)) {
+            reapLock(lockPath, stat.ino);
+            observed = null;
+          }
+        } catch {
+          observed = null;
+        }
+      } else {
+        observed = null;
+      }
+    }
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) break;
+    sleepSync(Math.min(remaining, 5 + Math.floor(Math.random() * 21)));
+  } while (performance.now() < deadline);
+  if (fd === null && onTimeout === "throw") throw new LockBusyError(lockPath);
+  if (fd === null && onTimeout === "skip") return void 0;
+  if (fd !== null) heldLocks.add(lockPath);
+  try {
+    return fn();
+  } finally {
+    if (fd !== null) {
+      heldLocks.delete(lockPath);
+      try {
+        const mine = fs.fstatSync(fd).ino;
+        fs.closeSync(fd);
+        if (fs.statSync(lockPath).ino === mine) fs.rmSync(lockPath, { force: true });
+      } catch {
+      }
+    }
+  }
+}
+function safeReadJson(filePath, fallback = null) {
+  try {
+    const raw = fs.readFileSync(filePath, "utf8");
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+function summarizeJobForIndex(job) {
+  return {
+    id: job.id,
+    workerName: job.workerName,
+    kind: job.kind ?? "task",
+    status: job.status,
+    role: job.role ?? null,
+    host: job.host ?? "antigravity",
+    backend: job.backend ?? "codex",
+    title: job.title ?? null,
+    model: job.actualModel || job.model || null,
+    effort: job.effort ?? null,
+    sandbox: job.sandbox ?? null,
+    cwd: job.cwd ?? null,
+    conversation: job.conversation ?? null,
+    conversationRoots: job.conversationRoots ?? [],
+    owner: job.owner ? { instanceId: job.owner.instanceId, pid: job.owner.pid } : null,
+    threadId: job.threadId ?? null,
+    turnId: job.turnId ?? null,
+    turnCount: job.turnCount ?? 1,
+    summary: job.summary ?? null,
+    error: job.error ?? null,
+    startedAt: job.startedAt,
+    updatedAt: job.updatedAt,
+    completedAt: job.completedAt ?? null,
+    reportDeliveredAt: job.reportDeliveredAt ?? null,
+    endingNoticedAt: job.endingNoticedAt ?? null,
+    hasPendingQuestion: Boolean(job.pendingQuestion),
+    pendingQuestion: job.pendingQuestion ? {
+      id: job.pendingQuestion.id,
+      kind: job.pendingQuestion.kind,
+      question: job.pendingQuestion.question,
+      options: job.pendingQuestion.options ?? null,
+      createdAt: job.pendingQuestion.createdAt,
+      expiresAt: job.pendingQuestion.expiresAt
+    } : null,
+    commandCount: Array.isArray(job.commandsRan) ? job.commandsRan.length : 0,
+    touchedFileCount: Array.isArray(job.touchedFiles) ? job.touchedFiles.length : 0,
+    usage: job.usage ?? null
+  };
+}
+var StateStore = class {
+  constructor(dataDir) {
+    this.dataDir = path.resolve(dataDir);
+    this.jobsDir = path.join(this.dataDir, "jobs");
+    this.indexPath = path.join(this.dataDir, "index.json");
+    this.journalPath = path.join(this.dataDir, "journal.json");
+    this.indexLockPath = path.join(this.dataDir, "index.lock");
+    this.journalLockPath = path.join(this.dataDir, "journal.lock");
+    ensureDir(this.jobsDir);
+  }
+  jobPath(jobId) {
+    const safeId = String(jobId).replace(/[^A-Za-z0-9._-]/g, "");
+    if (!safeId || safeId !== jobId) {
+      throw new Error(`Invalid jobId: ${jobId}`);
+    }
+    return path.join(this.jobsDir, `${safeId}.json`);
+  }
+  jobLockPath(jobId) {
+    return `${this.jobPath(jobId)}.lock`;
+  }
+  _trimmed(job) {
+    return {
+      ...job,
+      activity: Array.isArray(job.activity) ? job.activity.slice(-MAX_ACTIVITY_ENTRIES) : []
+    };
+  }
+  /**
+   * Write the job file and its index entry. The job lock is held through the index
+   * update (lock order: job, then index), so two saves of one job publish their index
+   * entries in the same order as their files.
+   */
+  saveJob(job) {
+    const trimmed = this._trimmed(job);
+    withFileLock(this.jobLockPath(job.id), () => {
+      atomicWriteJson(this.jobPath(job.id), trimmed);
+      this._updateIndexWith(trimmed);
+    });
+    return trimmed;
+  }
+  /**
+   * Conditional save for state computed before an await: under the job lock, `guard`
+   * sees the current file (or null) and returns false to refuse the write, for example
+   * because another process or a newer turn owns the job now. Returns the saved job, or
+   * null when refused. A busy lock refuses too (`onBusy: "skip"`) unless `onBusy` is
+   * "throw".
+   */
+  saveJobIf(job, guard, { onBusy = "skip" } = {}) {
+    try {
+      return withFileLock(
+        this.jobLockPath(job.id),
+        () => {
+          if (guard(this.loadJob(job.id)) === false) return null;
+          const trimmed = this._trimmed(job);
+          atomicWriteJson(this.jobPath(job.id), trimmed);
+          this._updateIndexWith(trimmed);
+          return trimmed;
+        },
+        { onTimeout: "throw" }
+      );
+    } catch (err) {
+      if (err instanceof LockBusyError && onBusy === "skip") return null;
+      throw err;
+    }
+  }
+  /**
+   * Read-modify-write of one job against its current file, under the job's lock.
+   * `mutate(job)` changes the fresh copy in place, or returns false to leave it alone.
+   * Returns the saved job, the unchanged fresh job, or null when it does not exist.
+   * Exclusive: when the lock stays busy it throws LockBusyError (`onBusy: "throw"`,
+   * the default) or returns null without mutating (`onBusy: "skip"`).
+   */
+  updateJob(jobId, mutate, { onBusy = "throw" } = {}) {
+    try {
+      return withFileLock(
+        this.jobLockPath(jobId),
+        () => {
+          const fresh = this.loadJob(jobId);
+          if (!fresh) return null;
+          if (mutate(fresh) === false) return fresh;
+          return this.saveJob(fresh);
+        },
+        { onTimeout: "throw" }
+      );
+    } catch (err) {
+      if (err instanceof LockBusyError && onBusy === "skip") return null;
+      throw err;
+    }
+  }
+  loadJob(jobId) {
+    try {
+      return safeReadJson(this.jobPath(jobId), null);
+    } catch {
+      return null;
+    }
+  }
+  listIndex() {
+    const data = safeReadJson(this.indexPath, { version: 1, jobs: [] });
+    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+    return jobs.map((job) => ({ conversation: null, conversationRoots: [], ...job }));
+  }
+  /**
+   * Mark a finished turn's report as delivered (or its ending as noticed). Only while
+   * the job is still finished, the mark is unset and, when `turnCount` is given, the job
+   * is still on that turn: a newer turn may have started since the caller read it.
+   * Returns `{ marked, job }`: `marked` is true only when this call set the mark.
+   */
+  markDelivered(jobId, { turnCount = null, timestamp = (/* @__PURE__ */ new Date()).toISOString() } = {}) {
+    return this._markTurn(jobId, "reportDeliveredAt", turnCount, timestamp);
+  }
+  markEndingNoticed(jobId, { turnCount = null, timestamp = (/* @__PURE__ */ new Date()).toISOString() } = {}) {
+    return this._markTurn(jobId, "endingNoticedAt", turnCount, timestamp);
+  }
+  _markTurn(jobId, field, turnCount, timestamp) {
+    let marked = false;
+    const job = this.updateJob(
+      jobId,
+      (fresh) => {
+        if (!TERMINAL_STATUSES.has(fresh.status) || fresh[field]) return false;
+        if (turnCount !== null && (fresh.turnCount ?? 1) !== turnCount) return false;
+        fresh[field] = timestamp;
+        marked = true;
+      },
+      { onBusy: "skip" }
+    );
+    return { marked, job };
+  }
+  /**
+   * Repair the index from the job files, which are authoritative: entries whose file
+   * changed after a crash or an out-of-order write are rewritten, entries without a file
+   * are dropped, and active job files missing from the index are added. Returns the number of
+   * entries changed.
+   */
+  reconcileIndex() {
+    let names = [];
+    try {
+      names = fs.readdirSync(this.jobsDir).filter((name) => name.endsWith(".json"));
+    } catch {
+      return 0;
+    }
+    const files = /* @__PURE__ */ new Map();
+    for (const name of names) {
+      const job = safeReadJson(path.join(this.jobsDir, name), null);
+      if (job?.id && `${job.id}.json` === name) files.set(job.id, job);
+    }
+    const same = (entry, job) => entry.status === job.status && (entry.turnCount ?? 1) === (job.turnCount ?? 1) && String(entry.updatedAt ?? "") === String(job.updatedAt ?? "") && (entry.owner?.instanceId ?? null) === (job.owner?.instanceId ?? null);
+    const stale = [];
+    const indexed = /* @__PURE__ */ new Set();
+    for (const entry of this.listIndex()) {
+      indexed.add(entry.id);
+      const job = files.get(entry.id);
+      if (!job || !same(entry, job)) stale.push(entry.id);
+    }
+    for (const [id, job] of files) if (!indexed.has(id) && ACTIVE_STATUSES.has(job.status)) stale.push(id);
+    if (stale.length === 0) return 0;
+    let changed = 0;
+    for (const id of stale) {
+      withFileLock(
+        this.jobLockPath(id),
+        () => {
+          const job = this.loadJob(id);
+          if (job) {
+            this._updateIndexWith(this._trimmed(job));
+          } else {
+            withFileLock(this.indexLockPath, () => {
+              const kept = this.listIndex().filter((entry) => entry.id !== id);
+              atomicWriteJson(this.indexPath, { version: 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), jobs: kept });
+            });
+          }
+          changed += 1;
+        },
+        { onTimeout: "skip" }
+      );
+    }
+    return changed;
+  }
+  _updateIndexWith(job) {
+    withFileLock(this.indexLockPath, () => this._updateIndexUnlocked(job));
+  }
+  _updateIndexUnlocked(job) {
+    const existing = this.listIndex();
+    const summary = summarizeJobForIndex(job);
+    const filtered = existing.filter((entry) => entry && entry.id !== job.id);
+    filtered.unshift(summary);
+    const active = filtered.filter((j) => j.status === "running" || j.status === "queued" || j.status === "needs_answer");
+    const inactive = filtered.filter((j) => j.status !== "running" && j.status !== "queued" && j.status !== "needs_answer").sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
+    const kept = [...active, ...inactive].slice(0, MAX_INDEX_JOBS);
+    atomicWriteJson(this.indexPath, {
+      version: 1,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      jobs: kept
+    });
+  }
+  // Lightweight Run Journal (survives conversation compaction)
+  getJournal(cwd = null) {
+    const data = safeReadJson(this.journalPath, { version: 1, entries: [] });
+    const entries = Array.isArray(data?.entries) ? data.entries.map((entry) => ({ conversation: null, ...entry })) : [];
+    if (!cwd) return entries;
+    const norm = path.resolve(cwd);
+    return entries.filter((e) => !e.cwd || path.resolve(e.cwd) === norm);
+  }
+  appendJournalEntry(entry) {
+    return withFileLock(this.journalLockPath, () => this._appendJournalUnlocked(entry));
+  }
+  _appendJournalUnlocked(entry) {
+    const data = safeReadJson(this.journalPath, { version: 1, entries: [] });
+    const entries = Array.isArray(data?.entries) ? data.entries : [];
+    const record2 = {
+      id: entry.id || `jr_${crypto.randomBytes(4).toString("hex")}`,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      cwd: entry.cwd ? path.resolve(entry.cwd) : null,
+      conversation: entry.conversation ?? null,
+      type: entry.type || "note",
+      // goal | verdict | decision | note
+      title: String(entry.title || "").slice(0, 200),
+      body: String(entry.body || "").slice(0, 8e3),
+      jobIds: Array.isArray(entry.jobIds) ? entry.jobIds.slice(0, 20) : [],
+      mode: entry.mode ?? null,
+      criteria: entry.criteria ?? null,
+      closed: entry.closed ?? null,
+      verdict: entry.verdict ?? null
+      // accepted | reworked | rejected | pending
+    };
+    entries.unshift(record2);
+    atomicWriteJson(this.journalPath, {
+      version: 1,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      entries: entries.slice(0, MAX_JOURNAL_ENTRIES)
+    });
+    return record2;
+  }
+};
+
+// server/lib/session-mode.mjs
+var MODES = ["pair", "duel", "ultra", "roundtable"];
+function sessionMode(dataDir, conversation, { action = "status", mode, depth, maxWorkers, rounds } = {}) {
+  const id = conversation?.rootId;
+  if (!id) {
+    if (action === "status") return { mode: null, scoped: false };
+    throw new Error("No confirmed parent session. Use a one-shot skill instead.");
+  }
+  const file = path2.join(dataDir, "modes", createHash("sha256").update(id).digest("hex") + ".json");
+  if (action === "status") {
+    const current = safeReadJson(file, {});
+    return current.version === 1 && current.rootId === id && MODES.includes(current.mode) ? current : { mode: null, scoped: true };
+  }
+  if (action === "on" && !MODES.includes(mode)) throw new Error("Choose pair, duel, ultra or roundtable.");
+  if ((maxWorkers || depth) && mode !== "ultra") throw new Error("depth and maxWorkers apply only to Ultra.");
+  if (rounds && mode !== "duel") throw new Error("rounds applies only to Duel.");
+  if (action === "off" && mode) throw new Error("Omit mode when turning the session preference off.");
+  const record2 = { version: 1, rootId: id, mode: action === "off" ? null : mode, depth, maxWorkers, rounds };
+  return withFileLock(file + ".lock", () => {
+    atomicWriteJson(file, record2);
+    return record2;
+  }, { onTimeout: "throw" });
+}
+
+// server/lib/providers.mjs
+import fs2 from "node:fs";
+import os from "node:os";
+import path3 from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+// server/lib/roles.mjs
+var DEFAULT_SOL_MODEL = "gpt-6.2-sol";
+var DEFAULT_ASTRA_MODEL = "gpt-6.2-astra";
+var DEFAULT_TERRA_MODEL = "gpt-6.1-terra";
+var VALID_SANDBOXES = Object.freeze([
+  "read-only",
+  "workspace-write",
+  "danger-full-access"
+]);
+var BUILTIN_ROLES = Object.freeze({
+  scan: Object.freeze({
+    id: "scan",
+    description: "Fast read-only repository scan, inventory, or quick lookup",
+    model: DEFAULT_SOL_MODEL,
+    effort: "low",
+    defaultSandbox: "read-only"
+  }),
+  implement: Object.freeze({
+    id: "implement",
+    description: "Routine feature implementation, refactoring, and writing tests",
+    model: DEFAULT_SOL_MODEL,
+    effort: "high",
+    defaultSandbox: "workspace-write"
+  }),
+  investigate: Object.freeze({
+    id: "investigate",
+    description: "Read-only deep codebase investigation or root-cause analysis",
+    model: DEFAULT_SOL_MODEL,
+    effort: "high",
+    defaultSandbox: "read-only"
+  }),
+  review: Object.freeze({
+    id: "review",
+    description: "Read-only code review or adversarial design challenge",
+    model: DEFAULT_SOL_MODEL,
+    effort: "medium",
+    defaultSandbox: "read-only"
+  }),
+  debug: Object.freeze({
+    id: "debug",
+    description: "Hard bug diagnosis and surgical fixes on tricky concurrency/state issues",
+    model: DEFAULT_ASTRA_MODEL,
+    effort: "xhigh",
+    defaultSandbox: "workspace-write"
+  }),
+  architect: Object.freeze({
+    id: "architect",
+    description: "High-stakes system design, tradeoffs, and interface specifications",
+    model: DEFAULT_ASTRA_MODEL,
+    effort: "xhigh",
+    defaultSandbox: "read-only"
+  }),
+  verify: Object.freeze({
+    id: "verify",
+    description: "Adversarial verification, security/correctness audit, and edge-case hunting",
+    model: DEFAULT_ASTRA_MODEL,
+    effort: "xhigh",
+    defaultSandbox: "read-only"
+  }),
+  judge: Object.freeze({
+    id: "judge",
+    description: "Impartial evaluation comparing competing designs or implementations",
+    model: DEFAULT_ASTRA_MODEL,
+    effort: "xhigh",
+    defaultSandbox: "read-only"
+  }),
+  visual: Object.freeze({
+    id: "visual",
+    description: "UI, visual, or multimodal inspection tasks",
+    model: DEFAULT_TERRA_MODEL,
+    effort: "medium",
+    defaultSandbox: "read-only"
+  }),
+  "high-stakes": Object.freeze({
+    id: "high-stakes",
+    description: "Maximum-rigor Codex model and effort for critical changes",
+    model: DEFAULT_ASTRA_MODEL,
+    effort: "xhigh",
+    defaultSandbox: "workspace-write"
+  })
+});
+var ROLE_IDS = Object.freeze(Object.keys(BUILTIN_ROLES));
+function resolveDispatchProfile({ role, model, effort, sandbox, env = process.env } = {}) {
+  let preset = null;
+  if (role != null && role !== "") {
+    if (!Object.prototype.hasOwnProperty.call(BUILTIN_ROLES, role)) {
+      throw new Error(`Unknown role "${role}". Valid roles: ${ROLE_IDS.join(", ")}.`);
+    }
+    preset = BUILTIN_ROLES[role];
+  }
+  const resolvedSandbox = sandbox ?? preset?.defaultSandbox ?? "workspace-write";
+  if (!VALID_SANDBOXES.includes(resolvedSandbox)) {
+    throw new Error(`Invalid sandbox "${resolvedSandbox}". Use one of: ${VALID_SANDBOXES.join(", ")}.`);
+  }
+  const envModel = env.ANTI_FUGATO_DEFAULT_MODEL?.trim() || null;
+  const envEffort = env.ANTI_FUGATO_DEFAULT_EFFORT?.trim() || null;
+  const resolvedModel = model?.trim() || preset?.model || envModel || DEFAULT_SOL_MODEL;
+  const resolvedEffort = effort?.trim() || preset?.effort || envEffort || "high";
+  return {
+    role: preset?.id ?? null,
+    model: resolvedModel,
+    effort: resolvedEffort,
+    sandbox: resolvedSandbox
+  };
+}
+
+// server/lib/providers.mjs
+import { ANTIGRAVITY_DEFAULT_MODEL, ANTIGRAVITY_DEFAULT_EFFORT, listAntigravityModels } from "../fugato/antigravity.mjs";
+var BACKENDS = ["codex", "claude", "antigravity"];
+var providerName = (backend) => ({ claude: "Claude", antigravity: "Gemini", codex: "Codex" })[backend] || "Codex";
+var efforts = ["low", "medium", "high", "xhigh", "max"];
+function executable(backend, override) {
+  const name = backend === "claude" ? "claude" : "agy";
+  const configured = override || process.env[`FUGATO_${backend.toUpperCase()}_BIN`] || process.env[`ANTI_FUGATO_${backend.toUpperCase()}_BIN`];
+  if (configured && path3.isAbsolute(configured)) return configured;
+  const dirs = [...(process.env.PATH || "").split(path3.delimiter), path3.join(os.homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+  for (const dir of dirs.filter(path3.isAbsolute)) {
+    const bin = path3.join(dir, configured || name);
+    try {
+      fs2.accessSync(bin, fs2.constants.X_OK);
+      if (fs2.statSync(bin).isFile()) return bin;
+    } catch {
+    }
+  }
+  throw new Error(`Cannot find ${configured || name}. Install ${name} or set FUGATO_${backend.toUpperCase()}_BIN to an absolute executable path.`);
+}
+function profileFor({ backend, model, effort, role, sandbox }) {
+  if (!BACKENDS.includes(backend)) throw new Error(`Unknown backend: ${backend}`);
+  for (const value of [model, effort]) {
+    if (value != null && !/^[a-zA-Z0-9][a-zA-Z0-9_.:@/+[\]-]{0,199}$/.test(value)) throw new Error("Invalid model or effort.");
+  }
+  const base = resolveDispatchProfile({ role, model, effort, sandbox });
+  if (backend === "codex") {
+    if (/^(?:gemini-|claude-|opus$|sonnet$|haiku$)/i.test(model || "")) throw new Error("Choose the matching backend for this model.");
+    return { ...base, backend };
+  }
+  if (backend === "antigravity") {
+    if (sandbox !== "danger-full-access") throw new Error("Gemini ACP cannot enforce a Codex sandbox. Only use it with explicit sandbox: danger-full-access. Native approval rules still apply.");
+    if (model && !model.startsWith("gemini-")) throw new Error("Antigravity requires a Gemini model.");
+    return {
+      ...base,
+      backend,
+      model: model || ANTIGRAVITY_DEFAULT_MODEL,
+      effort: effort || ANTIGRAVITY_DEFAULT_EFFORT,
+      modelDefault: !model,
+      effortDefault: !effort
+    };
+  }
+  if (sandbox === "danger-full-access") throw new Error("Claude supports read-only or workspace-write tool profiles. Permission bypass is disabled.");
+  const selected = model || process.env.FUGATO_CLAUDE_MODEL || (["architect", "debug", "judge", "verify", "high-stakes"].includes(role) ? "opus" : "sonnet");
+  const level = effort || process.env.FUGATO_CLAUDE_EFFORT || BUILTIN_ROLES[role]?.effort || "high";
+  if (!efforts.includes(level)) throw new Error(`Invalid Claude effort. Choose ${efforts.join(", ")}.`);
+  if (/^(?:gpt-|gemini-|-)/i.test(selected)) throw new Error("Choose a Claude model or alias.");
+  return { ...base, backend, model: selected, effort: level };
+}
+async function externalModels(backend, bin, cwd = process.cwd()) {
+  const roles = Object.values(BUILTIN_ROLES).map((role) => {
+    const profile = profileFor({ backend, role: role.id, sandbox: backend === "antigravity" ? "danger-full-access" : void 0 });
+    return { ...role, model: profile.model, effort: profile.effort, defaultSandbox: profile.sandbox };
+  });
+  if (backend === "claude") {
+    const { stdout } = await promisify(execFile)(bin, ["--version"], { timeout: 1e4, maxBuffer: 16384 });
+    const aliases = [...new Set(["sonnet", "opus", "haiku", process.env.FUGATO_CLAUDE_MODEL].filter(Boolean))];
+    return {
+      backend,
+      cli: stdout.trim(),
+      source: "CLI aliases. Availability and effort support depend on the account and selected model.",
+      models: aliases.map((id) => ({ id, displayName: id, efforts: [], isDefault: id === profileFor({ backend }).model })),
+      roles
+    };
+  }
+  const { data } = await listAntigravityModels(cwd, { executable: bin });
+  return { backend, roles, models: data.map((m) => ({
+    id: m.id,
+    displayName: m.displayName,
+    isDefault: m.isDefault,
+    efforts: m.supportedReasoningEfforts.map((e) => e.reasoningEffort)
+  })) };
+}
+
 // server/lib/codex-runtime.mjs
 import crypto4 from "node:crypto";
-import { EventEmitter } from "node:events";
-import fs7 from "node:fs";
+import { EventEmitter as EventEmitter2 } from "node:events";
+import fs9 from "node:fs";
 import net from "node:net";
-import os2 from "node:os";
-import path7 from "node:path";
+import os4 from "node:os";
+import path10 from "node:path";
 import { performance as performance3 } from "node:perf_hooks";
 import process6 from "node:process";
 import { fileURLToPath } from "node:url";
 
+// server/lib/external-turn.mjs
+import { randomBytes, randomUUID as randomUUID2 } from "node:crypto";
+import { EventEmitter } from "node:events";
+
+// server/lib/claude-print.mjs
+import { randomUUID } from "node:crypto";
+import fs5 from "node:fs";
+import path5 from "node:path";
+import os3 from "node:os";
+
 // server/lib/app-server-client.mjs
 import { spawn } from "node:child_process";
-import fs2 from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import process3 from "node:process";
+import fs4 from "node:fs";
+import os2 from "node:os";
+import path4 from "node:path";
+import process4 from "node:process";
 
 // server/lib/version.mjs
-import fs from "node:fs";
+import fs3 from "node:fs";
 function readVersion() {
   try {
-    return JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version || "0.0.0";
+    return JSON.parse(fs3.readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version || "0.0.0";
   } catch {
     return "0.0.0";
   }
@@ -21602,22 +22243,22 @@ var MAX_STDERR_BYTES = 64 * 1024;
 function resolveCodexBinary(configured) {
   if (configured && configured !== "codex") return configured;
   const candidates = [
-    path.join(os.homedir(), ".local", "bin", "codex"),
+    path4.join(os2.homedir(), ".local", "bin", "codex"),
     "/opt/homebrew/bin/codex",
     "/usr/local/bin/codex"
   ];
-  const pathDirs = (process3.env.PATH || "").split(path.delimiter).filter(Boolean);
+  const pathDirs = (process4.env.PATH || "").split(path4.delimiter).filter(Boolean);
   for (const dir of pathDirs) {
-    const p = path.join(dir, "codex");
+    const p = path4.join(dir, "codex");
     try {
-      fs2.accessSync(p, fs2.constants.X_OK);
+      fs4.accessSync(p, fs4.constants.X_OK);
       return p;
     } catch {
     }
   }
   for (const p of candidates) {
     try {
-      fs2.accessSync(p, fs2.constants.X_OK);
+      fs4.accessSync(p, fs4.constants.X_OK);
       return p;
     } catch {
     }
@@ -21666,10 +22307,10 @@ function createJsonLineReader(onLine, onError) {
 }
 var CodexAppServerClient = class {
   constructor(options = {}) {
-    this.codexBin = resolveCodexBinary(options.codexBin || process3.env.ANTI_FUGATO_CODEX_BIN || "codex");
+    this.codexBin = resolveCodexBinary(options.codexBin || process4.env.ANTI_FUGATO_CODEX_BIN || "codex");
     this.codexArgs = options.codexArgs || ["app-server"];
-    this.codexHome = options.codexHome || process3.env.ANTI_FUGATO_CODEX_HOME || null;
-    this.cwd = options.cwd || process3.cwd();
+    this.codexHome = options.codexHome || process4.env.ANTI_FUGATO_CODEX_HOME || null;
+    this.cwd = options.cwd || process4.cwd();
     this.clientInfo = options.clientInfo || {
       name: "anti-fugato",
       title: "Anti-Fugato (Antigravity Codex Plugin)",
@@ -21688,7 +22329,7 @@ var CodexAppServerClient = class {
   }
   async connect(timeoutMs = 3e4) {
     if (this.initialized && !this.closed) return;
-    const env = { ...process3.env };
+    const env = { ...process4.env };
     if (this.codexHome) {
       env.CODEX_HOME = this.codexHome;
     }
@@ -21874,462 +22515,10 @@ ${this.stderr.slice(-MAX_STDERR_BYTES)}`;
   }
 };
 
-// server/lib/conversation.mjs
-import path3 from "node:path";
-
-// server/lib/state-store.mjs
-import fs3 from "node:fs";
-import path2 from "node:path";
-import crypto from "node:crypto";
-import { performance } from "node:perf_hooks";
-import process4 from "node:process";
-var MAX_INDEX_JOBS = 200;
-var MAX_ACTIVITY_ENTRIES = 500;
-var MAX_JOURNAL_ENTRIES = 100;
-function ensureDir(dirPath) {
-  fs3.mkdirSync(dirPath, { recursive: true });
-}
-function atomicWriteJson(filePath, data) {
-  ensureDir(path2.dirname(filePath));
-  const tmpPath = `${filePath}.tmp.${process4.pid}.${crypto.randomBytes(4).toString("hex")}`;
-  try {
-    fs3.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
-`, { encoding: "utf8", mode: 384 });
-    fs3.renameSync(tmpPath, filePath);
-  } catch (err) {
-    try {
-      fs3.rmSync(tmpPath, { force: true });
-    } catch {
-    }
-    throw err;
-  }
-}
-var LOCK_STALE_MS = 1e4;
-var LOCK_WAIT_MS = 2e3;
-var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["completed", "failed", "cancelled"]);
-var ACTIVE_STATUSES = /* @__PURE__ */ new Set(["queued", "running", "needs_answer"]);
-var sleepCell = new Int32Array(new SharedArrayBuffer(4));
-var LockBusyError = class extends Error {
-  constructor(lockPath) {
-    super("Anti-Fugato state is busy in another process; try again in a moment.");
-    this.name = "LockBusyError";
-    this.code = "ELOCKBUSY";
-    this.lockPath = lockPath;
-  }
-};
-var heldLocks = /* @__PURE__ */ new Set();
-function sleepSync(ms) {
-  Atomics.wait(sleepCell, 0, 0, ms);
-}
-function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process4.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === "EPERM";
-  }
-}
-function lockAbandoned(lockPath, stat, confirmed) {
-  let holder = NaN;
-  try {
-    holder = Number.parseInt(fs3.readFileSync(lockPath, "utf8"), 10);
-  } catch {
-  }
-  const known = Number.isInteger(holder) && holder > 0;
-  if (known && !pidAlive(holder)) return true;
-  return confirmed && Date.now() - stat.mtimeMs > LOCK_STALE_MS * (known ? 6 : 1);
-}
-function reapLock(lockPath, ino) {
-  const tombstone = `${lockPath}.reap.${process4.pid}.${crypto.randomBytes(8).toString("hex")}`;
-  fs3.renameSync(lockPath, tombstone);
-  try {
-    let moved;
-    try {
-      moved = fs3.statSync(tombstone);
-    } catch {
-    }
-    if (moved?.ino !== ino) {
-      try {
-        fs3.linkSync(tombstone, lockPath);
-      } catch (err) {
-        if (err?.code !== "EEXIST") throw err;
-      }
-    }
-  } finally {
-    fs3.rmSync(tombstone, { force: true });
-  }
-}
-function withFileLock(lockPath, fn, { waitMs = LOCK_WAIT_MS, onTimeout = "run" } = {}) {
-  if (heldLocks.has(lockPath)) return fn();
-  ensureDir(path2.dirname(lockPath));
-  const deadline = performance.now() + waitMs;
-  const confirmMs = Math.max(1e3, waitMs / 2);
-  let observed = null;
-  let fd = null;
-  do {
-    try {
-      fd = fs3.openSync(lockPath, "wx", 384);
-      fs3.writeSync(fd, `${process4.pid}
-`);
-      break;
-    } catch (err) {
-      if (fd !== null) break;
-      if (err?.code === "EEXIST") {
-        try {
-          const stat = fs3.statSync(lockPath);
-          const now = performance.now();
-          if (observed?.ino !== stat.ino) observed = { ino: stat.ino, since: now };
-          if (lockAbandoned(lockPath, stat, now - observed.since >= confirmMs)) {
-            reapLock(lockPath, stat.ino);
-            observed = null;
-          }
-        } catch {
-          observed = null;
-        }
-      } else {
-        observed = null;
-      }
-    }
-    const remaining = deadline - performance.now();
-    if (remaining <= 0) break;
-    sleepSync(Math.min(remaining, 5 + Math.floor(Math.random() * 21)));
-  } while (performance.now() < deadline);
-  if (fd === null && onTimeout === "throw") throw new LockBusyError(lockPath);
-  if (fd === null && onTimeout === "skip") return void 0;
-  if (fd !== null) heldLocks.add(lockPath);
-  try {
-    return fn();
-  } finally {
-    if (fd !== null) {
-      heldLocks.delete(lockPath);
-      try {
-        const mine = fs3.fstatSync(fd).ino;
-        fs3.closeSync(fd);
-        if (fs3.statSync(lockPath).ino === mine) fs3.rmSync(lockPath, { force: true });
-      } catch {
-      }
-    }
-  }
-}
-function safeReadJson(filePath, fallback = null) {
-  try {
-    const raw = fs3.readFileSync(filePath, "utf8");
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
-}
-function summarizeJobForIndex(job) {
-  return {
-    id: job.id,
-    workerName: job.workerName,
-    kind: job.kind ?? "task",
-    status: job.status,
-    role: job.role ?? null,
-    model: job.model ?? null,
-    effort: job.effort ?? null,
-    sandbox: job.sandbox ?? null,
-    cwd: job.cwd ?? null,
-    conversation: job.conversation ?? null,
-    conversationRoots: job.conversationRoots ?? [],
-    owner: job.owner ? { instanceId: job.owner.instanceId, pid: job.owner.pid } : null,
-    threadId: job.threadId ?? null,
-    turnId: job.turnId ?? null,
-    turnCount: job.turnCount ?? 1,
-    summary: job.summary ?? null,
-    error: job.error ?? null,
-    startedAt: job.startedAt,
-    updatedAt: job.updatedAt,
-    completedAt: job.completedAt ?? null,
-    reportDeliveredAt: job.reportDeliveredAt ?? null,
-    endingNoticedAt: job.endingNoticedAt ?? null,
-    hasPendingQuestion: Boolean(job.pendingQuestion),
-    pendingQuestion: job.pendingQuestion ? {
-      id: job.pendingQuestion.id,
-      kind: job.pendingQuestion.kind,
-      question: job.pendingQuestion.question,
-      options: job.pendingQuestion.options ?? null,
-      createdAt: job.pendingQuestion.createdAt,
-      expiresAt: job.pendingQuestion.expiresAt
-    } : null,
-    commandCount: Array.isArray(job.commandsRan) ? job.commandsRan.length : 0,
-    touchedFileCount: Array.isArray(job.touchedFiles) ? job.touchedFiles.length : 0,
-    usage: job.usage ?? null
-  };
-}
-var StateStore = class {
-  constructor(dataDir) {
-    this.dataDir = path2.resolve(dataDir);
-    this.jobsDir = path2.join(this.dataDir, "jobs");
-    this.indexPath = path2.join(this.dataDir, "index.json");
-    this.journalPath = path2.join(this.dataDir, "journal.json");
-    this.indexLockPath = path2.join(this.dataDir, "index.lock");
-    this.journalLockPath = path2.join(this.dataDir, "journal.lock");
-    ensureDir(this.jobsDir);
-  }
-  jobPath(jobId) {
-    const safeId = String(jobId).replace(/[^A-Za-z0-9._-]/g, "");
-    if (!safeId || safeId !== jobId) {
-      throw new Error(`Invalid jobId: ${jobId}`);
-    }
-    return path2.join(this.jobsDir, `${safeId}.json`);
-  }
-  jobLockPath(jobId) {
-    return `${this.jobPath(jobId)}.lock`;
-  }
-  _trimmed(job) {
-    return {
-      ...job,
-      activity: Array.isArray(job.activity) ? job.activity.slice(-MAX_ACTIVITY_ENTRIES) : []
-    };
-  }
-  /**
-   * Write the job file and its index entry. The job lock is held through the index
-   * update (lock order: job, then index), so two saves of one job publish their index
-   * entries in the same order as their files.
-   */
-  saveJob(job) {
-    const trimmed = this._trimmed(job);
-    withFileLock(this.jobLockPath(job.id), () => {
-      atomicWriteJson(this.jobPath(job.id), trimmed);
-      this._updateIndexWith(trimmed);
-    });
-    return trimmed;
-  }
-  /**
-   * Conditional save for state computed before an await: under the job lock, `guard`
-   * sees the current file (or null) and returns false to refuse the write, for example
-   * because another process or a newer turn owns the job now. Returns the saved job, or
-   * null when refused. A busy lock refuses too (`onBusy: "skip"`) unless `onBusy` is
-   * "throw".
-   */
-  saveJobIf(job, guard, { onBusy = "skip" } = {}) {
-    try {
-      return withFileLock(
-        this.jobLockPath(job.id),
-        () => {
-          if (guard(this.loadJob(job.id)) === false) return null;
-          const trimmed = this._trimmed(job);
-          atomicWriteJson(this.jobPath(job.id), trimmed);
-          this._updateIndexWith(trimmed);
-          return trimmed;
-        },
-        { onTimeout: "throw" }
-      );
-    } catch (err) {
-      if (err instanceof LockBusyError && onBusy === "skip") return null;
-      throw err;
-    }
-  }
-  /**
-   * Read-modify-write of one job against its current file, under the job's lock.
-   * `mutate(job)` changes the fresh copy in place, or returns false to leave it alone.
-   * Returns the saved job, the unchanged fresh job, or null when it does not exist.
-   * Exclusive: when the lock stays busy it throws LockBusyError (`onBusy: "throw"`,
-   * the default) or returns null without mutating (`onBusy: "skip"`).
-   */
-  updateJob(jobId, mutate, { onBusy = "throw" } = {}) {
-    try {
-      return withFileLock(
-        this.jobLockPath(jobId),
-        () => {
-          const fresh = this.loadJob(jobId);
-          if (!fresh) return null;
-          if (mutate(fresh) === false) return fresh;
-          return this.saveJob(fresh);
-        },
-        { onTimeout: "throw" }
-      );
-    } catch (err) {
-      if (err instanceof LockBusyError && onBusy === "skip") return null;
-      throw err;
-    }
-  }
-  loadJob(jobId) {
-    try {
-      return safeReadJson(this.jobPath(jobId), null);
-    } catch {
-      return null;
-    }
-  }
-  listIndex() {
-    const data = safeReadJson(this.indexPath, { version: 1, jobs: [] });
-    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
-    return jobs.map((job) => ({ conversation: null, conversationRoots: [], ...job }));
-  }
-  /**
-   * Mark a finished turn's report as delivered (or its ending as noticed). Only while
-   * the job is still finished, the mark is unset and, when `turnCount` is given, the job
-   * is still on that turn: a newer turn may have started since the caller read it.
-   * Returns `{ marked, job }`: `marked` is true only when this call set the mark.
-   */
-  markDelivered(jobId, { turnCount = null, timestamp = (/* @__PURE__ */ new Date()).toISOString() } = {}) {
-    return this._markTurn(jobId, "reportDeliveredAt", turnCount, timestamp);
-  }
-  markEndingNoticed(jobId, { turnCount = null, timestamp = (/* @__PURE__ */ new Date()).toISOString() } = {}) {
-    return this._markTurn(jobId, "endingNoticedAt", turnCount, timestamp);
-  }
-  _markTurn(jobId, field, turnCount, timestamp) {
-    let marked = false;
-    const job = this.updateJob(
-      jobId,
-      (fresh) => {
-        if (!TERMINAL_STATUSES.has(fresh.status) || fresh[field]) return false;
-        if (turnCount !== null && (fresh.turnCount ?? 1) !== turnCount) return false;
-        fresh[field] = timestamp;
-        marked = true;
-      },
-      { onBusy: "skip" }
-    );
-    return { marked, job };
-  }
-  /**
-   * Repair the index from the job files, which are authoritative: entries whose file
-   * changed after a crash or an out-of-order write are rewritten, entries without a file
-   * are dropped, and active job files missing from the index are added. Returns the number of
-   * entries changed.
-   */
-  reconcileIndex() {
-    let names = [];
-    try {
-      names = fs3.readdirSync(this.jobsDir).filter((name) => name.endsWith(".json"));
-    } catch {
-      return 0;
-    }
-    const files = /* @__PURE__ */ new Map();
-    for (const name of names) {
-      const job = safeReadJson(path2.join(this.jobsDir, name), null);
-      if (job?.id && `${job.id}.json` === name) files.set(job.id, job);
-    }
-    const same = (entry, job) => entry.status === job.status && (entry.turnCount ?? 1) === (job.turnCount ?? 1) && String(entry.updatedAt ?? "") === String(job.updatedAt ?? "") && (entry.owner?.instanceId ?? null) === (job.owner?.instanceId ?? null);
-    const stale = [];
-    const indexed = /* @__PURE__ */ new Set();
-    for (const entry of this.listIndex()) {
-      indexed.add(entry.id);
-      const job = files.get(entry.id);
-      if (!job || !same(entry, job)) stale.push(entry.id);
-    }
-    for (const [id, job] of files) if (!indexed.has(id) && ACTIVE_STATUSES.has(job.status)) stale.push(id);
-    if (stale.length === 0) return 0;
-    let changed = 0;
-    for (const id of stale) {
-      withFileLock(
-        this.jobLockPath(id),
-        () => {
-          const job = this.loadJob(id);
-          if (job) {
-            this._updateIndexWith(this._trimmed(job));
-          } else {
-            withFileLock(this.indexLockPath, () => {
-              const kept = this.listIndex().filter((entry) => entry.id !== id);
-              atomicWriteJson(this.indexPath, { version: 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), jobs: kept });
-            });
-          }
-          changed += 1;
-        },
-        { onTimeout: "skip" }
-      );
-    }
-    return changed;
-  }
-  _updateIndexWith(job) {
-    withFileLock(this.indexLockPath, () => this._updateIndexUnlocked(job));
-  }
-  _updateIndexUnlocked(job) {
-    const existing = this.listIndex();
-    const summary = summarizeJobForIndex(job);
-    const filtered = existing.filter((entry) => entry && entry.id !== job.id);
-    filtered.unshift(summary);
-    const active = filtered.filter((j) => j.status === "running" || j.status === "queued" || j.status === "needs_answer");
-    const inactive = filtered.filter((j) => j.status !== "running" && j.status !== "queued" && j.status !== "needs_answer").sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
-    const kept = [...active, ...inactive].slice(0, MAX_INDEX_JOBS);
-    atomicWriteJson(this.indexPath, {
-      version: 1,
-      updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
-      jobs: kept
-    });
-  }
-  // Lightweight Run Journal (survives conversation compaction)
-  getJournal(cwd = null) {
-    const data = safeReadJson(this.journalPath, { version: 1, entries: [] });
-    const entries = Array.isArray(data?.entries) ? data.entries.map((entry) => ({ conversation: null, ...entry })) : [];
-    if (!cwd) return entries;
-    const norm = path2.resolve(cwd);
-    return entries.filter((e) => !e.cwd || path2.resolve(e.cwd) === norm);
-  }
-  appendJournalEntry(entry) {
-    return withFileLock(this.journalLockPath, () => this._appendJournalUnlocked(entry));
-  }
-  _appendJournalUnlocked(entry) {
-    const data = safeReadJson(this.journalPath, { version: 1, entries: [] });
-    const entries = Array.isArray(data?.entries) ? data.entries : [];
-    const record2 = {
-      id: entry.id || `jr_${crypto.randomBytes(4).toString("hex")}`,
-      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
-      cwd: entry.cwd ? path2.resolve(entry.cwd) : null,
-      conversation: entry.conversation ?? null,
-      type: entry.type || "note",
-      // goal | verdict | decision | note
-      title: String(entry.title || "").slice(0, 200),
-      body: String(entry.body || "").slice(0, 8e3),
-      jobIds: Array.isArray(entry.jobIds) ? entry.jobIds.slice(0, 20) : [],
-      verdict: entry.verdict ?? null
-      // accepted | reworked | rejected | pending
-    };
-    entries.unshift(record2);
-    atomicWriteJson(this.journalPath, {
-      version: 1,
-      updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
-      entries: entries.slice(0, MAX_JOURNAL_ENTRIES)
-    });
-    return record2;
-  }
-};
-
-// server/lib/conversation.mjs
-var META_KEYS = Object.freeze({
-  conversation: "antigravity.google/conversation_id",
-  root: "antigravity.google/root_conversation_id",
-  parent: "antigravity.google/parent_conversation_id",
-  agentName: "antigravity.google/agent_name"
-});
-var VALID_ID = /^[A-Za-z0-9._:-]{1,128}$/;
-var MAX_ROOTS = 8;
-function cleanId(value) {
-  return typeof value === "string" && VALID_ID.test(value) ? value : null;
-}
-function cleanName(value) {
-  return typeof value === "string" && value.trim() ? value.trim().slice(0, 80) : null;
-}
-function linksPath(dataDir) {
-  return path3.join(path3.resolve(dataDir), "conversations.json");
-}
-function lookupRoot(dataDir, conversationId) {
-  if (!dataDir || !cleanId(conversationId)) return null;
-  const data = safeReadJson(linksPath(dataDir), null);
-  const links = data?.links && typeof data.links === "object" ? data.links : {};
-  return Object.prototype.hasOwnProperty.call(links, conversationId) ? cleanId(links[conversationId]?.rootId) : null;
-}
-function conversationFromMeta(meta, dataDir = null) {
-  const m = meta && typeof meta === "object" ? meta : {};
-  const id = cleanId(m[META_KEYS.conversation]);
-  if (!id) return null;
-  const rootId = cleanId(m[META_KEYS.root]) || lookupRoot(dataDir, id) || id;
-  return { id, rootId, parentId: cleanId(m[META_KEYS.parent]), agentName: cleanName(m[META_KEYS.agentName]) };
-}
-function storedConversation(conv) {
-  return conv?.id && conv?.rootId ? { id: conv.id, rootId: conv.rootId } : null;
-}
-function withRoot(roots, rootId) {
-  const all = [cleanId(rootId), ...(Array.isArray(roots) ? roots : []).map(cleanId)].filter(Boolean);
-  return [...new Set(all)].slice(0, MAX_ROOTS);
-}
-
-// server/lib/forum.mjs
-import crypto2 from "node:crypto";
-import fs4 from "node:fs";
-import path4 from "node:path";
+// server/lib/claude-print.mjs
+import { spawnOwned, stopOwnedProcessGroup } from "../fugato/process.mjs";
+import { evaluateCommand } from "../fugato/acp-policy.mjs";
+import { redactCommandCredentials, redactReportText } from "../fugato/worker-report.mjs";
 
 // server/lib/report.mjs
 var MAX_SUMMARY_CHARS = 8e3;
@@ -22386,18 +22575,25 @@ function buildReportV2(job, { includeDetails = false } = {}) {
   } else if (job.status === "failed") {
     next = `Inspect error and commandsRan before retrying or continuing.`;
   }
+  if (job.host === "codex") next = next?.replaceAll("codex_", "fugato_");
   const elapsedMs = job.startedAt ? Math.max(0, (job.completedAt ? Date.parse(job.completedAt) : Date.now()) - Date.parse(job.startedAt)) : 0;
   return {
     schemaVersion: 2,
+    backend: job.backend || "codex",
+    host: job.host || "antigravity",
+    title: job.title ?? null,
+    unconfirmedSteers: (job.steers || []).filter((s) => s.delivery === "unconfirmed").map((s) => s.id),
+    deniedActions: job.deniedActions || [],
     status: job.status,
     worker: job.workerName,
     jobId: job.id,
     threadId: job.threadId ?? null,
     turnId: job.turnId ?? null,
     turnCount: job.turnCount ?? 1,
+    profileDescription: job.backend === "claude" ? "Restricted CLI tools, not an OS sandbox" : job.backend === "antigravity" ? "Antigravity native permissions" : "Codex sandbox",
     kind: job.kind ?? "task",
     role: job.role ?? null,
-    model: job.model ?? null,
+    model: job.actualModel || job.model || null,
     effort: job.effort ?? null,
     sandbox: job.sandbox ?? null,
     cwd: job.cwd ?? null,
@@ -22406,7 +22602,7 @@ function buildReportV2(job, { includeDetails = false } = {}) {
     error: job.error ? stripTerminalControl(job.error) : null,
     pendingQuestion,
     evidence: {
-      note: "Observed directly from Codex app-server execution events (independent of model claims).",
+      note: "Observed from worker execution events, independent of model claims.",
       commandsRan,
       touchedFiles
     },
@@ -22424,8 +22620,9 @@ function formatReportText(report) {
   const headerBits = [
     `**${report.worker}** (\`${report.jobId}\`)`,
     `status: \`${report.status}\``,
+    report.backend === "antigravity" ? "Gemini" : report.backend === "claude" ? "Claude" : "Codex",
     report.model ? `model: \`${report.model}\` (${report.effort ?? "default"})` : null,
-    report.sandbox ? `sandbox: \`${report.sandbox}\`` : null,
+    report.sandbox ? `${report.backend === "claude" ? "tool profile" : "sandbox"}: \`${report.sandbox}\`` : null,
     `elapsed: ${(report.elapsedMs / 1e3).toFixed(1)}s`
   ].filter(Boolean);
   lines.push(headerBits.join(" \xB7 "));
@@ -22454,7 +22651,7 @@ Context: ${report.pendingQuestion.context}`);
   }
   if (report.summary) {
     lines.push("");
-    lines.push("### Codex Report (Model Statement)");
+    lines.push("### Worker Report (Model Statement)");
     lines.push(report.summary);
   }
   lines.push("");
@@ -22496,12 +22693,488 @@ Context: ${report.pendingQuestion.context}`);
       lines.push(`- [${act.type}] ${act.summary}`);
     }
   }
+  if (report.unconfirmedSteers?.length) lines.push("Steering delivery unconfirmed. Inspect steers before resending.");
+  if (report.deniedActions?.length) lines.push(`Denied actions: ${report.deniedActions.length}. See deniedActions for guidance.`);
   if (report.next) {
     lines.push("");
     lines.push(`**Next:** ${report.next}`);
   }
   return lines.join("\n");
 }
+
+// server/lib/claude-print.mjs
+var user = (content, session_id, uuid2 = randomUUID()) => ({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id, uuid: uuid2 });
+function claudeUsage(u) {
+  if (!u || !Number.isSafeInteger(u.input_tokens) || !Number.isSafeInteger(u.output_tokens)) return null;
+  const cachedInputTokens = u.cache_read_input_tokens ?? 0;
+  const inputTokens = u.input_tokens + cachedInputTokens + (u.cache_creation_input_tokens ?? 0);
+  return {
+    inputTokens,
+    cachedInputTokens,
+    outputTokens: u.output_tokens,
+    totalTokens: inputTokens + u.output_tokens,
+    ...u.output_tokens_details?.thinking_tokens != null ? { reasoningOutputTokens: u.output_tokens_details.thinking_tokens } : {}
+  };
+}
+async function permission(req, ctx) {
+  const deny = (message) => ({ behavior: "deny", message });
+  if (req?.subtype !== "can_use_tool") return deny("Unsupported control request.");
+  if (ctx.allowed.has(req.tool_name)) return { behavior: "allow", updatedInput: req.input };
+  if (ctx.job.sandbox !== "workspace-write" || req.tool_name !== "Bash" || req.input?.run_in_background)
+    return deny("Outside the worker tool profile. Use the bound workspace tools.");
+  const command = req.input.command;
+  const policy = () => evaluateCommand(command, { executionCwd: ctx.job.cwd });
+  const boundary = policy();
+  if (!boundary.allowed) return deny(boundary.reason || "Outside workspace policy.");
+  if (command.length > 12e3 || redactCommandCredentials(command) !== command || /[\p{Cf}\x00-\x08\x0b-\x1f\x7f]/u.test(command))
+    return deny("Cannot show this command safely. Use a smaller command without credentials.");
+  const answer = await ctx.approve({
+    question: `Allow Claude to run in ${ctx.job.cwd}?
+${JSON.stringify(command)}`,
+    options: ["Allow once", "Deny"],
+    signal: ctx.signal
+  });
+  if (answer.decision !== "once" || !policy().allowed) return deny(answer.guidance || "Parent declined.");
+  return { behavior: "allow", updatedInput: req.input };
+}
+function onToolResult(block, frame, ctx, calls) {
+  const call = calls.get(block.tool_use_id);
+  if (!call) return;
+  calls.delete(call.id);
+  const data = frame.tool_use_result;
+  if (call.name !== "Bash") {
+    ctx.item("completed", {
+      type: "mcpToolCall",
+      server: "claude",
+      tool: call.name,
+      id: call.id,
+      status: block.is_error ? "failed" : "completed"
+    });
+    return;
+  }
+  const meta = frame.tool_result_meta?.find((m) => m.id === call.id);
+  const output = typeof block.content === "string" ? block.content : data?.stdout || data?.stderr || "";
+  const denied = ["deny", "reject"].includes(meta?.permission_decision?.decision) || /^(?:Permission to use|This command requires approval|The user doesn't want to proceed)/i.test(output);
+  if (denied || ctx.denied.has(call.id) || block.is_error && !data) {
+    ctx.activity("denied", "Command unconfirmed or denied", { itemId: call.id });
+    return;
+  }
+  const code = data?.exitCode ?? data?.exit_code;
+  ctx.item("completed", {
+    type: "commandExecution",
+    id: call.id,
+    command: call.command,
+    exitCode: Number.isInteger(code) ? code : null,
+    status: data?.interrupted ? "interrupted" : block.is_error ? "failed" : "completed",
+    aggregatedOutput: redactReportText(truncateText(output, 1200)),
+    durationMs: Date.now() - call.at
+  });
+}
+async function runClaude(ctx) {
+  const { job, bridge, signal, bin, prompt } = ctx;
+  const id = job.threadId || randomUUID();
+  const dir = fs5.mkdtempSync(path5.join(os3.tmpdir(), "fugato-print-"));
+  const config2 = path5.join(dir, "bridge.json");
+  const allowed = new Set(bridge.tools.map((name) => `mcp__${bridge.name}__${name}`));
+  const denied = /* @__PURE__ */ new Set();
+  const args = [
+    "-p",
+    "--verbose",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--replay-user-messages",
+    job.threadId ? "--resume" : "--session-id",
+    id,
+    "--model",
+    job.model,
+    "--effort",
+    job.effort,
+    "--restricted",
+    "--strict-mcp-config",
+    "--mcp-config",
+    config2,
+    "--permission-mode",
+    "manual",
+    "--permission-prompt-tool",
+    "stdio",
+    "--disable-slash-commands",
+    "--tools",
+    job.sandbox === "read-only" ? "Read,Glob,Grep" : "Read,Glob,Grep,Bash",
+    "--allowedTools",
+    [...allowed].join(","),
+    "--append-system-prompt",
+    job.instructions + "\nUse workspace_git_read for git inspection. For permitted edits use workspace_edit or workspace_write. Never run background commands."
+  ];
+  const env = { ...process.env, ENABLE_TOOL_SEARCH: "false" };
+  delete env.CLAUDECODE;
+  const calls = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Map();
+  let child, failure, result, closing, stop, stderr = "", grace, finished, startup;
+  const interrupt = () => {
+    if (child && !stop) stop = stopOwnedProcessGroup(child, 300).catch((e) => {
+      failure ||= e;
+    });
+  };
+  const fail = (err) => {
+    failure ||= err;
+    interrupt();
+  };
+  try {
+    fs5.writeFileSync(config2, JSON.stringify({ mcpServers: { [bridge.name]: bridge.server } }), { mode: 384 });
+    signal.throwIfAborted();
+    child = spawnOwned(bin, args, { cwd: job.cwd, env, detached: true, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    startup = setTimeout(() => fail(new Error("Claude did not initialize in 45 seconds. Check claude auth status.")), 45e3);
+    const exit = new Promise((resolve) => {
+      child.once("error", (err) => {
+        failure = err;
+        resolve(null);
+      });
+      child.once("close", resolve);
+    });
+    const send = (msg) => {
+      if (closing || signal.aborted || !child.stdin.writable) throw new Error("Claude input is closed.");
+      child.stdin.write(JSON.stringify(msg) + "\n");
+    };
+    child.stdin.on("error", (err) => {
+      if (!closing && !signal.aborted) fail(err);
+    });
+    child.stderr.setEncoding("utf8").on("data", (text) => {
+      stderr = (stderr + text).slice(-4096);
+    });
+    const closeInput = () => {
+      if (closing) return;
+      closing = true;
+      child.stdin.end();
+      finished = setTimeout(interrupt, 5e3);
+    };
+    const handle = (frame) => {
+      if (signal.aborted || failure) return;
+      if (frame.session_id && frame.session_id !== id) throw new Error("Claude returned an unexpected session ID.");
+      if (frame.type === "system" && frame.subtype === "init") {
+        clearTimeout(startup);
+        ctx.session({ threadId: id, turnId: job.turnId, actualModel: frame.model });
+        const missing = frame.mcp_servers?.find((m) => m.name === bridge.name && m.status === "failed");
+        if (missing) throw new Error("Claude failed to connect to the Fugato bridge.");
+      }
+      if (frame.type === "control_request") {
+        void permission(frame.request, { ...ctx, allowed }).catch(() => ({ behavior: "deny", message: "Approval unavailable" })).then((response) => {
+          if (response.behavior === "deny") denied.add(frame.request?.tool_use_id);
+          if (!closing && !signal.aborted) send({ type: "control_response", response: {
+            subtype: "success",
+            request_id: frame.request_id,
+            response
+          } });
+        }).catch(fail);
+      }
+      if (frame.type === "assistant") {
+        if (frame.error) throw new Error(frame.message?.content?.[0]?.text || frame.error);
+        for (const block of frame.message?.content || []) {
+          if (block.type === "text" && block.text) ctx.item("completed", { type: "agentMessage", text: redactReportText(block.text), id: frame.uuid });
+          if (block.type !== "tool_use" || !block.id || calls.has(block.id)) continue;
+          const command = redactCommandCredentials(block.input?.command || "");
+          calls.set(block.id, { id: block.id, name: block.name, at: Date.now(), command });
+          ctx.item("started", block.name === "Bash" ? { type: "commandExecution", command, id: block.id } : { type: "mcpToolCall", server: "claude", tool: block.name, id: block.id });
+        }
+      }
+      if (frame.type === "user" && Array.isArray(frame.message?.content)) {
+        for (const block of frame.message.content) if (block.type === "tool_result") onToolResult(block, frame, { ...ctx, denied }, calls);
+      }
+      if (frame.type === "user" || frame.type === "command_lifecycle" && frame.state === "started") {
+        const key = frame.command_uuid || frame.uuid;
+        if (pending.delete(key)) {
+          clearTimeout(grace);
+          ctx.delivered(key);
+        }
+      }
+      if (frame.type === "result") {
+        result = frame;
+        if (frame.is_error || frame.subtype !== "success") {
+          fail(new Error(frame.result || frame.errors?.join("\n") || `Claude ended with ${frame.subtype}.`));
+        } else if (!pending.size) closeInput();
+        else grace = setTimeout(closeInput, 2500);
+      }
+    };
+    const reader = createJsonLineReader((line) => {
+      try {
+        handle(JSON.parse(line));
+      } catch (e) {
+        fail(e);
+      }
+    }, fail);
+    child.stdout.setEncoding("utf8").on("data", reader);
+    signal.addEventListener("abort", interrupt, { once: true });
+    ctx.session({ threadId: id, turnId: randomUUID() });
+    ctx.steer = (text, key) => {
+      send(user(text, id, key));
+      pending.set(key, text);
+    };
+    send(user(prompt, id, job.turnId));
+    const code = await exit;
+    signal.throwIfAborted();
+    if (failure) throw failure;
+    if (code !== 0 || !result) throw new Error(`Claude exited (${code}) without successful completion. ${stderr}`);
+    if (result.stop_reason && ["max_tokens", "refusal"].includes(result.stop_reason))
+      throw new Error(`Claude stopped early (${result.stop_reason}).`);
+    return { text: result.result || job.summary, usage: claudeUsage(result.usage) };
+  } finally {
+    clearTimeout(startup);
+    clearTimeout(grace);
+    clearTimeout(finished);
+    signal.removeEventListener("abort", interrupt);
+    if (child && child.exitCode === null && child.signalCode === null) interrupt();
+    await stop;
+    fs5.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// server/lib/external-turn.mjs
+import { runAntigravityTurn, commandResult, changedPaths, failedPermissionCheck } from "../fugato/antigravity.mjs";
+import { WORKSPACE_READ_TOOL_NAMES, callWorkspaceReadTool } from "../fugato/workspace-read-tools.mjs";
+import { WORKSPACE_WRITE_TOOL_NAMES, callWorkspaceWriteTool } from "../fugato/workspace-write-tools.mjs";
+import { parseActionApprovalAnswer } from "../fugato/server-requests.mjs";
+import { parseStructuredReport, redactCommandCredentials as redactCommandCredentials2, redactReportText as redactReportText2 } from "../fugato/worker-report.mjs";
+async function runGemini(ctx) {
+  const { job, bridge, signal } = ctx;
+  const { env, ...server } = bridge.server;
+  const queued = [];
+  ctx.steer = (text, id) => queued.push({ id, text });
+  ctx.drain = () => queued.splice(0);
+  const res = await runAntigravityTurn(job.cwd, {
+    signal,
+    prompt: ctx.prompt,
+    developerInstructions: job.instructions.replaceAll("anti_fugato_parent", bridge.name),
+    sandbox: job.sandbox,
+    resumeThreadId: job.threadId,
+    jobId: job.id,
+    executable: ctx.bin,
+    model: job.model,
+    effort: job.effort,
+    modelDefault: job.modelDefault,
+    effortDefault: job.effortDefault,
+    env: { ...process.env, FUGATO_APPROVAL_STATE: ctx.dataDir },
+    parentBridge: {
+      serverName: bridge.name,
+      tools: bridge.tools,
+      backend: job.backend,
+      roundtable: Boolean(job.roundtable),
+      servers: [{ ...server, name: bridge.name, env: Object.entries(env).map(([name, value]) => ({ name, value })) }]
+    },
+    onSession: ctx.session,
+    onApprovalRequest: ctx.approve,
+    async queueNote(text, { source, deliveryId }) {
+      queued.push({ id: deliveryId, text, source });
+      return { status: "queued" };
+    },
+    drainNotes: ctx.drain,
+    onProgress({ activity = [] }) {
+      for (const a of activity) {
+        if (a.type === "agentMessage") ctx.item("completed", { type: "agentMessage", text: a.body || a.text });
+        if (a.type === "plan") ctx.activity("plan", a.steps.join(" \xB7 "));
+        if (a.type === "permissionAutoDenied") ctx.activity("denied", a.text);
+      }
+    },
+    onTool(tool, diffs, permission2, lifecycle) {
+      const id = tool.toolCallId;
+      if (permission2 === "denied" || failedPermissionCheck(tool)) return;
+      if (tool.kind === "execute") {
+        const item = commandResult(tool);
+        if (item.command && tool.status !== "cancelled") {
+          ctx.item(lifecycle, {
+            ...item,
+            command: redactCommandCredentials2(item.command),
+            aggregatedOutput: redactReportText2(String(item.aggregatedOutput || ""))
+          });
+        }
+      } else if (tool.status === "completed" && (diffs.length || ["edit", "delete", "move"].includes(tool.kind))) {
+        const changes = changedPaths(tool, diffs).map((path13) => ({ path: path13, kind: tool.kind === "delete" ? "delete" : "update" }));
+        ctx.item("completed", { id, type: "fileChange", changes });
+      } else ctx.item(lifecycle, { id, type: "mcpToolCall", server: "agy", tool: tool.name || tool.kind, status: tool.status });
+    }
+  });
+  if (res.notice) ctx.activity("notice", res.notice);
+  job.deniedActions = res.deniedActions ?? [];
+  const missing = new Set(res.unconsumedSteers?.map((m) => m.id));
+  for (const note of job.steers) if (note.delivery === "queued" && !missing.has(note.id)) ctx.delivered(note.id);
+  job.usage = res.usage || null;
+  if (res.turnStatus !== "completed" || res.blockers?.length) {
+    throw new Error(res.error?.message || res.blockers?.map((b) => b.message).join("\n") || res.stopReason);
+  }
+  const report = parseStructuredReport(res.finalMessage);
+  if (report && report.status !== "completed") throw new Error(report.question || report.summary || report.status);
+  return { text: report?.summary || res.finalMessage, usage: res.usage };
+}
+function launchExternal(runtime, job, prompt, config2) {
+  const generation = job.turnCount;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const token = randomBytes(24).toString("hex");
+  const tools = [
+    ...WORKSPACE_READ_TOOL_NAMES,
+    ...job.sandbox === "read-only" ? [] : WORKSPACE_WRITE_TOOL_NAMES,
+    ...job.enableAskParent ? ["ask_parent"] : [],
+    ...job.roundtable ? ["forum_read", "forum_post"] : []
+  ];
+  const bridge = {
+    name: job.backend === "antigravity" ? "fugato_" + randomBytes(6).toString("hex") : "anti_fugato_parent",
+    tools,
+    server: { command: config2.command, args: config2.args, env: {
+      ...config2.env,
+      ANTI_FUGATO_IPC_TOKEN: token,
+      FUGATO_BRIDGE_TOOLS: tools.join(",")
+    } }
+  };
+  const current = () => !signal.aborted && runtime._isLocal(job) && job.turnCount === generation && !job._cancelRequested && ["running", "needs_answer", "queued"].includes(job.status);
+  function save(type) {
+    job.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    if (!runtime._persistAndNotify(job, type, generation)) controller.abort();
+  }
+  function activity(type, summary, extra = {}) {
+    if (!current()) return;
+    runtime._appendActivity(job, { type, summary: truncateText(redactReportText2(summary), 500), ...extra });
+    save("activity");
+  }
+  function item(lifecycle, item2) {
+    if (current()) runtime._applyNotification(job, "item/" + lifecycle, { item: item2 });
+  }
+  function session(info) {
+    if (!current()) throw new Error("Worker lost ownership before submission.");
+    if (job.threadId && info.threadId !== job.threadId) throw new Error("Unexpected provider session.");
+    Object.assign(job, info);
+    if (job.status === "queued") job.status = "running";
+    save("started");
+  }
+  function delivered(id) {
+    const steer = job.steers.find((s) => s.id === id);
+    if (steer && current()) {
+      steer.delivery = "delivered";
+      save("activity");
+    }
+  }
+  function approve(req) {
+    if (!current() || req.signal.aborted) return { decision: "deny" };
+    return new Promise((resolve) => {
+      const channel = new EventEmitter();
+      const abort = () => {
+        channel.emit("close");
+        resolve({ decision: "deny" });
+      };
+      req.signal.addEventListener("abort", abort, { once: true });
+      channel.end = (line) => {
+        req.signal.removeEventListener("abort", abort);
+        const reply = JSON.parse(line);
+        resolve(parseActionApprovalAnswer(reply.answer, req.options));
+      };
+      runtime._handleAskParent({ jobId: job.id, kind: "action-approval", question: req.question, options: req.options }, channel);
+    });
+  }
+  const ctx = { job, signal, prompt, bridge, session, activity, item, delivered, approve, dataDir: runtime.dataDir };
+  const driver = {
+    token,
+    job,
+    tools,
+    controller,
+    steer(text) {
+      if (!current() || !ctx.steer) throw new Error("Worker is no longer accepting steering.");
+      const id = randomUUID2();
+      ctx.steer(text, id);
+      job.steers.push({ id, message: text, delivery: "queued", ts: (/* @__PURE__ */ new Date()).toISOString() });
+      activity("steer", "Steering queued for this turn.", { itemId: id });
+      return id;
+    },
+    notes() {
+      const notes = ctx.drain?.() || [];
+      for (const note of notes) delivered(note.id);
+      return notes.map((n) => n.text);
+    },
+    async workspace(name, args) {
+      if (!current() || !tools.includes(name)) throw new Error("Tool unavailable for this turn.");
+      if (WORKSPACE_READ_TOOL_NAMES.includes(name)) return callWorkspaceReadTool(name, args, job.cwd);
+      if (!WORKSPACE_WRITE_TOOL_NAMES.includes(name)) throw new Error("Unknown workspace tool.");
+      if (!runtime._canDispatch(job, generation)) throw new Error("Turn has ended.");
+      const { result, fileChange } = callWorkspaceWriteTool(name, args, job.cwd);
+      if (fileChange) item("completed", {
+        type: "fileChange",
+        id: randomUUID2(),
+        changes: [{ ...fileChange, kind: fileChange.kind === "create" ? "add" : "update" }]
+      });
+      return result;
+    }
+  };
+  runtime.external.set(job.id, driver);
+  driver.done = (async () => {
+    let problem;
+    try {
+      ctx.bin = executable(job.backend, runtime.bins[job.backend]);
+      const result = await (job.backend === "claude" ? runClaude(ctx) : runGemini(ctx));
+      if (!current()) return;
+      if (!result.text?.trim()) throw new Error("Worker ended without a final report.");
+      job.summary = truncateText(redactReportText2(result.text), 65536);
+      job.usage = result.usage || null;
+    } catch (err) {
+      problem = truncateText(redactReportText2(err.message || String(err)), 3e3);
+    } finally {
+      if (runtime.external.get(job.id) === driver) runtime.external.delete(job.id);
+      for (const note of job.steers) if (note.delivery === "queued") note.delivery = "unconfirmed";
+      if (current()) runtime._applyNotification(job, "turn/completed", { turn: {
+        status: problem ? "failed" : "completed",
+        error: problem ? { message: problem } : null
+      } });
+    }
+  })();
+  driver.done.catch((err) => process.stderr.write("Fugato could not finalize a worker: " + redactReportText2(String(err.message)) + "\n"));
+}
+
+// server/lib/codex-runtime.mjs
+import { parseActionApprovalAnswer as parseActionApprovalAnswer2 } from "../fugato/server-requests.mjs";
+
+// server/lib/conversation.mjs
+import path6 from "node:path";
+var META_KEYS = Object.freeze({
+  conversation: "antigravity.google/conversation_id",
+  root: "antigravity.google/root_conversation_id",
+  parent: "antigravity.google/parent_conversation_id",
+  agentName: "antigravity.google/agent_name"
+});
+var VALID_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+var MAX_ROOTS = 8;
+function cleanId(value) {
+  return typeof value === "string" && VALID_ID.test(value) ? value : null;
+}
+function cleanName(value) {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, 80) : null;
+}
+function linksPath(dataDir) {
+  return path6.join(path6.resolve(dataDir), "conversations.json");
+}
+function lookupRoot(dataDir, conversationId) {
+  if (!dataDir || !cleanId(conversationId)) return null;
+  const data = safeReadJson(linksPath(dataDir), null);
+  const links = data?.links && typeof data.links === "object" ? data.links : {};
+  return Object.prototype.hasOwnProperty.call(links, conversationId) ? cleanId(links[conversationId]?.rootId) : null;
+}
+function conversationFromMeta(meta, dataDir = null) {
+  const m = meta && typeof meta === "object" ? meta : {};
+  const turn = m["x-codex-turn-metadata"];
+  const thread = cleanId(turn?.thread_id) || cleanId(m.threadId);
+  if (thread && !m[META_KEYS.conversation]) return { id: thread, rootId: thread, parentId: null, agentName: null };
+  const id = cleanId(m[META_KEYS.conversation]);
+  if (!id) return null;
+  const rootId = cleanId(m[META_KEYS.root]) || lookupRoot(dataDir, id) || id;
+  return { id, rootId, parentId: cleanId(m[META_KEYS.parent]), agentName: cleanName(m[META_KEYS.agentName]) };
+}
+function storedConversation(conv) {
+  return conv?.id && conv?.rootId ? { id: conv.id, rootId: conv.rootId } : null;
+}
+function withRoot(roots, rootId) {
+  const all = [cleanId(rootId), ...(Array.isArray(roots) ? roots : []).map(cleanId)].filter(Boolean);
+  return [...new Set(all)].slice(0, MAX_ROOTS);
+}
+
+// server/lib/forum.mjs
+import crypto2 from "node:crypto";
+import fs6 from "node:fs";
+import path7 from "node:path";
 
 // server/lib/roundtable-personas.mjs
 var BASELINE_NORMS = [
@@ -22604,7 +23277,7 @@ function resolveRoster({ intensity = "standard", roles = null } = {}) {
 function buildMemberSystemInstructions(roomId, member) {
   const persona = PERSONAS[member.persona] || null;
   return [
-    `You are participating in Anti-Fugato Roundtable \`${roomId}\` as seat **${member.name}**${persona ? ` (${persona.title} / ${persona.label})` : ""}.`,
+    `You are participating in Fugato Roundtable \`${roomId}\` as seat **${member.name}**${persona ? ` (${persona.title} / ${persona.label})` : ""}.`,
     persona ? `Disposition: ${persona.card}` : "",
     BASELINE_NORMS,
     FORUM_NORMS,
@@ -22636,21 +23309,21 @@ function isValidRoomId(id) {
 }
 var ForumStore = class {
   constructor(dataDir) {
-    this.dataDir = path4.resolve(dataDir);
-    this.roomsDir = path4.join(this.dataDir, "roundtables");
+    this.dataDir = path7.resolve(dataDir);
+    this.roomsDir = path7.join(this.dataDir, "roundtables");
     ensureDir(this.roomsDir);
   }
   roomDir(roomId) {
     if (!isValidRoomId(roomId)) {
       throw new Error(`Invalid roundtable roomId: "${roomId}"`);
     }
-    return path4.join(this.roomsDir, roomId);
+    return path7.join(this.roomsDir, roomId);
   }
   roomMetaPath(roomId) {
-    return path4.join(this.roomDir(roomId), "room.json");
+    return path7.join(this.roomDir(roomId), "room.json");
   }
   roomEventsPath(roomId) {
-    return path4.join(this.roomDir(roomId), "events.jsonl");
+    return path7.join(this.roomDir(roomId), "events.jsonl");
   }
   createRoom({ goal, cwd = null, intensity = "standard", roles = null, seats = null, title = null, conversation = null }) {
     if (typeof goal !== "string" || !goal.trim()) {
@@ -22662,7 +23335,7 @@ var ForumStore = class {
     const seatOverrides = seats && typeof seats === "object" ? seats : {};
     const members = roster.map((personaId) => {
       const p = PERSONAS[personaId];
-      const backend = seatOverrides[personaId] || "codex";
+      const backend = seatOverrides[personaId] || this.defaultBackend || "codex";
       return {
         name: personaId,
         persona: personaId,
@@ -22671,7 +23344,7 @@ var ForumStore = class {
         role: p.role,
         effort: p.effort,
         backend,
-        // "codex" | "antigravity"
+        // provider or host-native seat
         jobIds: [],
         initialPostedAt: null,
         lastReadSeq: 0
@@ -22682,7 +23355,7 @@ var ForumStore = class {
       roomId,
       title: title ? stripTerminalControl(title).slice(0, 140) : truncateText(goal.trim().split("\n")[0], 100),
       goal: stripTerminalControl(goal.trim()).slice(0, 1e4),
-      cwd: cwd ? path4.resolve(cwd) : null,
+      cwd: cwd ? path7.resolve(cwd) : null,
       conversation: storedConversation(conversation),
       status: "open",
       // open | closed
@@ -22696,7 +23369,7 @@ var ForumStore = class {
     };
     ensureDir(this.roomDir(roomId));
     atomicWriteJson(this.roomMetaPath(roomId), room);
-    fs4.writeFileSync(this.roomEventsPath(roomId), "", { encoding: "utf8", mode: 384 });
+    fs6.writeFileSync(this.roomEventsPath(roomId), "", { encoding: "utf8", mode: 384 });
     return room;
   }
   loadRoom(roomId) {
@@ -22711,17 +23384,17 @@ var ForumStore = class {
   listRooms(cwd = null) {
     let entries;
     try {
-      entries = fs4.readdirSync(this.roomsDir, { withFileTypes: true });
+      entries = fs6.readdirSync(this.roomsDir, { withFileTypes: true });
     } catch {
       return [];
     }
-    const normCwd = cwd ? path4.resolve(cwd) : null;
+    const normCwd = cwd ? path7.resolve(cwd) : null;
     const rooms = [];
     for (const ent of entries) {
       if (!ent.isDirectory() || !isValidRoomId(ent.name)) continue;
       const room = this.loadRoom(ent.name);
       if (!room) continue;
-      if (normCwd && room.cwd && path4.resolve(room.cwd) !== normCwd) continue;
+      if (normCwd && room.cwd && path7.resolve(room.cwd) !== normCwd) continue;
       rooms.push(room);
     }
     rooms.sort((a, b) => {
@@ -22735,7 +23408,7 @@ var ForumStore = class {
     const file = this.roomEventsPath(roomId);
     let raw = "";
     try {
-      raw = fs4.readFileSync(file, "utf8");
+      raw = fs6.readFileSync(file, "utf8");
     } catch {
       return [];
     }
@@ -22765,8 +23438,8 @@ var ForumStore = class {
     } catch {
       return fn();
     }
-    if (!fs4.existsSync(dir)) return fn();
-    return withFileLock(path4.join(dir, "room.lock"), fn);
+    if (!fs6.existsSync(dir)) return fn();
+    return withFileLock(path7.join(dir, "room.lock"), fn);
   }
   linkMemberJob(roomId, memberName, jobId) {
     return this._withRoomLock(roomId, () => this._linkMemberJob(roomId, memberName, jobId));
@@ -22879,7 +23552,7 @@ var ForumStore = class {
       refs: cleanRefs,
       mentions: cleanMentions
     };
-    fs4.appendFileSync(this.roomEventsPath(roomId), `${JSON.stringify(post)}
+    fs6.appendFileSync(this.roomEventsPath(roomId), `${JSON.stringify(post)}
 `, { encoding: "utf8", mode: 384 });
     room.nextSeq = seq + 1;
     if (member && isInitial) {
@@ -22936,9 +23609,18 @@ var ForumStore = class {
       posts: visible
     };
   }
-  _closeRoom({ roomId, decisionBody = null, decisionTitle = null, refs = [] }) {
+  _closeRoom({ roomId, candidate = null, decisionBody = null, decisionTitle = null, refs = [] }) {
     const room = this.loadRoom(roomId);
     if (!room) throw new Error(`Roundtable room not found: ${roomId}`);
+    if (candidate != null) {
+      const posts = this.readAllPosts(roomId);
+      const pick2 = posts.find((p) => p.seq === candidate && p.kind === "candidate" && p.author.kind === "member");
+      if (!pick2 || !posts.some((p) => p.kind === "finding" && p.author.kind === "member" && p.author.name !== pick2.author.name && p.seq > candidate && (p.replyTo === candidate || p.thread === candidate))) {
+        throw new Error("Acceptance requires a candidate and a subsequent finding from another member.");
+      }
+      if (!decisionBody?.trim()) throw new Error("Include the evidence for the chair's decision.");
+      refs = [`candidate #${candidate}`, ...refs];
+    }
     let decisionPost = null;
     if (decisionBody && decisionBody.trim()) {
       const res = this.post({
@@ -22954,6 +23636,7 @@ var ForumStore = class {
     }
     const updated = this.loadRoom(roomId);
     updated.status = "closed";
+    if (candidate != null) updated.acceptedCandidate = candidate;
     updated.closedAt = nowIso();
     if (decisionPost) {
       updated.closingDecisionSeq = decisionPost.seq;
@@ -23056,8 +23739,8 @@ function formatForumReadText(result) {
 
 // server/lib/git-review.mjs
 import { execFileSync } from "node:child_process";
-import fs5 from "node:fs";
-import path5 from "node:path";
+import fs7 from "node:fs";
+import path8 from "node:path";
 var MAX_GIT_OUTPUT_BYTES = 4 * 1024 * 1024;
 var MAX_UNTRACKED_FILE_BYTES = 24 * 1024;
 var MAX_UNTRACKED_TOTAL_BYTES = 128 * 1024;
@@ -23190,9 +23873,9 @@ function buildAdversarialReviewPrompt(targetInfo, focus = "") {
           untrackedLines.push(`- ... (${paths.length - count} additional untracked files omitted; inspect directly if relevant)`);
           break;
         }
-        const abs = path5.join(repoRoot, rel);
+        const abs = path8.join(repoRoot, rel);
         try {
-          const st = fs5.lstatSync(abs);
+          const st = fs7.lstatSync(abs);
           if (st.isSymbolicLink()) {
             untrackedLines.push(`- \`${rel}\` (symlink, not inlined)`);
           } else if (st.isFile()) {
@@ -23321,116 +24004,10 @@ var WorkerNameAllocator = class {
   }
 };
 
-// server/lib/roles.mjs
-var DEFAULT_SOL_MODEL = "gpt-6.2-sol";
-var DEFAULT_ASTRA_MODEL = "gpt-6.2-astra";
-var DEFAULT_TERRA_MODEL = "gpt-6.1-terra";
-var VALID_SANDBOXES = Object.freeze([
-  "read-only",
-  "workspace-write",
-  "danger-full-access"
-]);
-var BUILTIN_ROLES = Object.freeze({
-  scan: Object.freeze({
-    id: "scan",
-    description: "Fast read-only repository scan, inventory, or quick lookup",
-    model: DEFAULT_SOL_MODEL,
-    effort: "low",
-    defaultSandbox: "read-only"
-  }),
-  implement: Object.freeze({
-    id: "implement",
-    description: "Routine feature implementation, refactoring, and writing tests",
-    model: DEFAULT_SOL_MODEL,
-    effort: "high",
-    defaultSandbox: "workspace-write"
-  }),
-  investigate: Object.freeze({
-    id: "investigate",
-    description: "Read-only deep codebase investigation or root-cause analysis",
-    model: DEFAULT_SOL_MODEL,
-    effort: "high",
-    defaultSandbox: "read-only"
-  }),
-  review: Object.freeze({
-    id: "review",
-    description: "Read-only code review or adversarial design challenge",
-    model: DEFAULT_SOL_MODEL,
-    effort: "medium",
-    defaultSandbox: "read-only"
-  }),
-  debug: Object.freeze({
-    id: "debug",
-    description: "Hard bug diagnosis and surgical fixes on tricky concurrency/state issues",
-    model: DEFAULT_ASTRA_MODEL,
-    effort: "xhigh",
-    defaultSandbox: "workspace-write"
-  }),
-  architect: Object.freeze({
-    id: "architect",
-    description: "High-stakes system design, tradeoffs, and interface specifications",
-    model: DEFAULT_ASTRA_MODEL,
-    effort: "xhigh",
-    defaultSandbox: "read-only"
-  }),
-  verify: Object.freeze({
-    id: "verify",
-    description: "Adversarial verification, security/correctness audit, and edge-case hunting",
-    model: DEFAULT_ASTRA_MODEL,
-    effort: "xhigh",
-    defaultSandbox: "read-only"
-  }),
-  judge: Object.freeze({
-    id: "judge",
-    description: "Impartial evaluation comparing competing designs or implementations",
-    model: DEFAULT_ASTRA_MODEL,
-    effort: "xhigh",
-    defaultSandbox: "read-only"
-  }),
-  visual: Object.freeze({
-    id: "visual",
-    description: "UI, visual, or multimodal inspection tasks",
-    model: DEFAULT_TERRA_MODEL,
-    effort: "medium",
-    defaultSandbox: "read-only"
-  }),
-  "high-stakes": Object.freeze({
-    id: "high-stakes",
-    description: "Maximum-rigor Codex model and effort for critical changes",
-    model: DEFAULT_ASTRA_MODEL,
-    effort: "xhigh",
-    defaultSandbox: "workspace-write"
-  })
-});
-var ROLE_IDS = Object.freeze(Object.keys(BUILTIN_ROLES));
-function resolveDispatchProfile({ role, model, effort, sandbox, env = process.env } = {}) {
-  let preset = null;
-  if (role != null && role !== "") {
-    if (!Object.prototype.hasOwnProperty.call(BUILTIN_ROLES, role)) {
-      throw new Error(`Unknown role "${role}". Valid roles: ${ROLE_IDS.join(", ")}.`);
-    }
-    preset = BUILTIN_ROLES[role];
-  }
-  const resolvedSandbox = sandbox ?? preset?.defaultSandbox ?? "workspace-write";
-  if (!VALID_SANDBOXES.includes(resolvedSandbox)) {
-    throw new Error(`Invalid sandbox "${resolvedSandbox}". Use one of: ${VALID_SANDBOXES.join(", ")}.`);
-  }
-  const envModel = env.ANTI_FUGATO_DEFAULT_MODEL?.trim() || null;
-  const envEffort = env.ANTI_FUGATO_DEFAULT_EFFORT?.trim() || null;
-  const resolvedModel = model?.trim() || preset?.model || envModel || DEFAULT_SOL_MODEL;
-  const resolvedEffort = effort?.trim() || preset?.effort || envEffort || "high";
-  return {
-    role: preset?.id ?? null,
-    model: resolvedModel,
-    effort: resolvedEffort,
-    sandbox: resolvedSandbox
-  };
-}
-
 // server/lib/instances.mjs
 import crypto3 from "node:crypto";
-import fs6 from "node:fs";
-import path6 from "node:path";
+import fs8 from "node:fs";
+import path9 from "node:path";
 import { performance as performance2 } from "node:perf_hooks";
 import process5 from "node:process";
 var HEARTBEAT_MS = 2e4;
@@ -23448,7 +24025,7 @@ function pidAlive2(pid) {
 }
 function readHeartbeat(file) {
   try {
-    const record2 = JSON.parse(fs6.readFileSync(file, "utf8"));
+    const record2 = JSON.parse(fs8.readFileSync(file, "utf8"));
     return Number.isInteger(record2?.pid) && record2.pid > 0 ? record2 : null;
   } catch (err) {
     return err?.code === "ENOENT" ? void 0 : null;
@@ -23456,7 +24033,7 @@ function readHeartbeat(file) {
 }
 var InstanceRegistry = class {
   constructor(dataDir, { heartbeatMs = HEARTBEAT_MS, staleMs = OWNER_STALE_MS, staleConfirmMs = 2 * HEARTBEAT_MS } = {}) {
-    this.dir = path6.join(path6.resolve(dataDir), "instances");
+    this.dir = path9.join(path9.resolve(dataDir), "instances");
     this.heartbeatMs = heartbeatMs;
     this.staleMs = staleMs;
     this.staleConfirmMs = staleConfirmMs;
@@ -23470,7 +24047,7 @@ var InstanceRegistry = class {
   }
   file(instanceId) {
     if (!VALID_ID2.test(String(instanceId))) return null;
-    return path6.join(this.dir, `${instanceId}.json`);
+    return path9.join(this.dir, `${instanceId}.json`);
   }
   start() {
     ensureDir(this.dir);
@@ -23489,7 +24066,7 @@ var InstanceRegistry = class {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     try {
-      fs6.rmSync(this.file(this.self.instanceId), { force: true });
+      fs8.rmSync(this.file(this.self.instanceId), { force: true });
     } catch {
     }
   }
@@ -23527,18 +24104,18 @@ var InstanceRegistry = class {
   prune() {
     let names = [];
     try {
-      names = fs6.readdirSync(this.dir);
+      names = fs8.readdirSync(this.dir);
     } catch {
       return;
     }
     for (const name of names) {
       if (!name.endsWith(".json")) continue;
-      const file = path6.join(this.dir, name);
+      const file = path9.join(this.dir, name);
       const rec = readHeartbeat(file);
       if (rec === void 0 || rec?.instanceId === this.self.instanceId) continue;
       try {
-        const dead = rec ? !pidAlive2(rec.pid) : Date.now() - fs6.statSync(file).mtimeMs > PRUNE_AFTER_MS;
-        if (dead) fs6.rmSync(file, { force: true });
+        const dead = rec ? !pidAlive2(rec.pid) : Date.now() - fs8.statSync(file).mtimeMs > PRUNE_AFTER_MS;
+        if (dead) fs8.rmSync(file, { force: true });
       } catch {
       }
     }
@@ -23548,7 +24125,7 @@ var InstanceRegistry = class {
 // server/lib/codex-runtime.mjs
 var BUNDLED_BRIDGE_SCRIPT = fileURLToPath(new URL("./parent-bridge-mcp.mjs", import.meta.url));
 var DEV_BRIDGE_SCRIPT = fileURLToPath(new URL("../parent-bridge-mcp.mjs", import.meta.url));
-var PARENT_BRIDGE_SCRIPT = fs7.existsSync(BUNDLED_BRIDGE_SCRIPT) ? BUNDLED_BRIDGE_SCRIPT : DEV_BRIDGE_SCRIPT;
+var PARENT_BRIDGE_SCRIPT = fs9.existsSync(BUNDLED_BRIDGE_SCRIPT) ? BUNDLED_BRIDGE_SCRIPT : DEV_BRIDGE_SCRIPT;
 var PARENT_BRIDGE_SERVER = "anti_fugato_parent";
 var MAX_WAIT_SEC = 120;
 var DEFAULT_WAIT_SEC = 45;
@@ -23600,11 +24177,16 @@ function liveCounts(jobs, rooms) {
     total: jobs.length
   };
 }
-var CodexRuntime = class extends EventEmitter {
+var CodexRuntime = class extends EventEmitter2 {
   constructor(options = {}) {
     super();
-    this.dataDir = path7.resolve(
-      options.dataDir || process6.env.ANTI_FUGATO_DATA_DIR || path7.join(os2.homedir(), ".gemini", "anti-fugato-data")
+    this.host = options.host === "codex" ? "codex" : "antigravity";
+    this.toolPrefix = this.host === "codex" ? "fugato" : "codex";
+    this.defaultBackend = this.host === "codex" ? "claude" : "codex";
+    this.external = /* @__PURE__ */ new Map();
+    this.bins = { claude: options.claudeBin, antigravity: options.agyBin };
+    this.dataDir = path10.resolve(
+      options.dataDir || (this.host === "codex" ? path10.join(process6.env.CODEX_HOME || path10.join(os4.homedir(), ".codex"), "plugin_data", "codex-fugato") : process6.env.ANTI_FUGATO_DATA_DIR) || path10.join(os4.homedir(), ".gemini", "anti-fugato-data")
     );
     this.codexBin = options.codexBin || process6.env.ANTI_FUGATO_CODEX_BIN || "codex";
     this.codexArgs = options.codexArgs || ["app-server"];
@@ -23612,6 +24194,7 @@ var CodexRuntime = class extends EventEmitter {
     this.questionTimeoutMs = options.questionTimeoutMs || QUESTION_TIMEOUT_MS;
     this.store = new StateStore(this.dataDir);
     this.forum = new ForumStore(this.dataDir);
+    this.forum.defaultBackend = this.defaultBackend;
     this.store.reconcileIndex();
     this._lastReconcileAt = Date.now();
     const existingNames = this.store.listIndex().map((j) => j.workerName).filter(Boolean);
@@ -23644,11 +24227,11 @@ var CodexRuntime = class extends EventEmitter {
     return this.ipcStarting;
   }
   async _startIpcServer() {
-    const sockDir = path7.join(os2.tmpdir(), "anti-fugato-ipc");
-    fs7.mkdirSync(sockDir, { recursive: true, mode: 448 });
-    const sockPath = path7.join(sockDir, `af-${process6.pid}-${crypto4.randomBytes(4).toString("hex")}.sock`);
+    const sockDir = path10.join(os4.tmpdir(), "anti-fugato-ipc");
+    fs9.mkdirSync(sockDir, { recursive: true, mode: 448 });
+    const sockPath = path10.join(sockDir, `af-${process6.pid}-${crypto4.randomBytes(4).toString("hex")}.sock`);
     try {
-      fs7.unlinkSync(sockPath);
+      fs9.unlinkSync(sockPath);
     } catch {
     }
     await new Promise((resolve, reject) => {
@@ -23656,7 +24239,7 @@ var CodexRuntime = class extends EventEmitter {
       server.once("error", reject);
       server.listen(sockPath, () => {
         try {
-          fs7.chmodSync(sockPath, 384);
+          fs9.chmodSync(sockPath, 384);
         } catch {
         }
         this.ipcServer = server;
@@ -23668,11 +24251,14 @@ var CodexRuntime = class extends EventEmitter {
   }
   _handleIpcConnection(socket) {
     let buffer = "";
+    socket.on("error", () => socket.destroy());
     socket.setEncoding("utf8");
-    socket.on("data", (chunk) => {
+    const read = (chunk) => {
       buffer += chunk;
+      if (buffer.length > 4 * 1024 * 1024) return socket.destroy();
       const idx = buffer.indexOf("\n");
       if (idx < 0) return;
+      socket.off("data", read);
       const line = buffer.slice(0, idx);
       buffer = "";
       let req;
@@ -23683,7 +24269,26 @@ var CodexRuntime = class extends EventEmitter {
 `);
         return;
       }
-      if (!req || req.token !== this.ipcToken) {
+      const driver = this.external.get(req?.jobId);
+      if (driver && driver.token === req.token && !driver.controller.signal.aborted && this._isLocal(driver.job)) {
+        const name = req.type === "workspace" ? req.name : req.type;
+        if (!driver.tools.includes(name) || driver.job._cancelRequested || req.type.startsWith("forum_") && (driver.job.roundtable?.roomId !== req.roomId || driver.job.roundtable?.memberName !== req.memberName)) {
+          return socket.end(JSON.stringify({ ok: false, error: "Unbound bridge operation." }) + "\n");
+        }
+        const end = socket.end.bind(socket);
+        socket.end = (line2) => {
+          const response = JSON.parse(line2);
+          if (response.ok) response.notes = driver.notes();
+          return end(JSON.stringify(response) + "\n");
+        };
+        if (req.type === "workspace") {
+          void driver.workspace(name, req.args).then(
+            (result) => socket.end(JSON.stringify({ ok: true, result })),
+            (err) => socket.end(JSON.stringify({ ok: false, error: err.message }))
+          );
+          return;
+        }
+      } else if (!req || req.token !== this.ipcToken) {
         socket.end(`${JSON.stringify({ ok: false, error: "Unauthorized IPC token" })}
 `);
         return;
@@ -23734,7 +24339,8 @@ var CodexRuntime = class extends EventEmitter {
         socket.end(`${JSON.stringify({ ok: false, error: `Unknown IPC request type: ${req.type}` })}
 `);
       }
-    });
+    };
+    socket.on("data", read);
   }
   _handleAskParent(req, socket) {
     const job = this._resolveActiveJobForBridge(req.jobId, req.threadId);
@@ -23871,6 +24477,7 @@ var CodexRuntime = class extends EventEmitter {
   _handleClientClose(err) {
     this.loadedThreads.clear();
     for (const job of this.jobs.values()) {
+      if (job.backend && job.backend !== "codex") continue;
       if (job.status === "running" || job.status === "queued" || job.status === "needs_answer") {
         this._rejectPendingQuestion(job.id, err);
         job.status = job._cancelRequested ? "cancelled" : "failed";
@@ -23928,7 +24535,7 @@ var CodexRuntime = class extends EventEmitter {
   _appendActivity(job, entry) {
     if (!Array.isArray(job.activity)) job.activity = [];
     job.activity.push({
-      seq: job.activity.length + 1,
+      seq: (job.activity.at(-1)?.seq ?? 0) + 1,
       ts: nowIso2(),
       ...entry
     });
@@ -24005,12 +24612,12 @@ var CodexRuntime = class extends EventEmitter {
     if (this._isLocal(job) || !ACTIVE_STATUSES2.has(job.status)) return;
     if (this._hasDriver(job)) {
       throw new Error(
-        `Worker ${job.workerName} (${job.id}) is running in another Anti-Fugato server process (another Antigravity window or the agy CLI, pid ${job.owner?.pid ?? "unknown"}). ${action} it from there.`
+        `Worker ${job.workerName} (${job.id}) is running in another ${this.host === "codex" ? "Codex Fugato" : "Anti-Fugato"} server process (another ${providerName(this.host)} window or CLI, pid ${job.owner?.pid ?? "unknown"}). ${action} it from there.`
       );
     }
     this._interruptOrphan(job.id);
     throw new Error(
-      `Worker ${job.workerName} (${job.id}) was interrupted: the server process running it has exited. Use codex_continue to resume its thread.`
+      `Worker ${job.workerName} (${job.id}) was interrupted: the server process running it has exited. Use ${this.toolPrefix}_continue to resume its thread.`
     );
   }
   _allocateName(requested) {
@@ -24020,6 +24627,7 @@ var CodexRuntime = class extends EventEmitter {
   _dropLocal(job) {
     if (this.jobs.get(job.id) !== job) return;
     this._retireTurn(job.id, job.turnId);
+    this.external.get(job.id)?.controller.abort();
     this.jobs.delete(job.id);
     this._rejectPendingQuestion(job.id, new Error("Worker turn is no longer available."));
   }
@@ -24101,6 +24709,10 @@ var CodexRuntime = class extends EventEmitter {
     if (turnId && job.turnId && turnId !== job.turnId) return;
     if (!job.turnId && starting && starting.job !== job) return;
     if (turnId && !job.turnId && (method.startsWith("turn/") || method.startsWith("item/"))) job.turnId = turnId;
+    if (job.backend && job.backend !== "codex") return;
+    this._applyNotification(job, method, params);
+  }
+  _applyNotification(job, method, params) {
     switch (method) {
       case "turn/started": {
         job.updatedAt = nowIso2();
@@ -24205,7 +24817,7 @@ var CodexRuntime = class extends EventEmitter {
             const filePath = ch?.path;
             if (!filePath) continue;
             const kind = typeof ch.kind === "string" ? ch.kind : ch.kind?.type || "update";
-            const { added, removed } = countDiffLines(ch.diff);
+            const { added, removed } = Number.isInteger(ch.added) && Number.isInteger(ch.removed) ? ch : countDiffLines(ch.diff);
             const diffSnippet = typeof ch.diff === "string" && ch.diff ? truncateText(ch.diff, 2400) : null;
             const existing = job.touchedFiles.find((f) => f.path === filePath);
             if (existing) {
@@ -24332,9 +24944,13 @@ var CodexRuntime = class extends EventEmitter {
     const matches = [...newest.values()].sort(
       (left, right) => Number(belongsTo(right, conversation)) - Number(belongsTo(left, conversation)) || newestFirst(left, right)
     );
+    if (new Set(matches.filter((j) => j.threadId === key).map((j) => j.backend || "codex")).size > 1) {
+      throw new Error("Multiple providers share this session ID. Use the exact job ID.");
+    }
     return matches.length > 0 ? this._getJob(matches[0].id) : null;
   }
-  async listModels() {
+  async listModels(backend = this.defaultBackend, cwd) {
+    if (backend !== "codex") return externalModels(backend, executable(backend, this.bins[backend]), cwd);
     if (this.modelsCache && Date.now() - this.modelsCache.fetchedAt < 6e4) {
       return this.modelsCache.data;
     }
@@ -24347,6 +24963,7 @@ var CodexRuntime = class extends EventEmitter {
       efforts: (m.supportedReasoningEfforts || []).map((e) => e.reasoningEffort)
     }));
     const payload = {
+      backend,
       models,
       roles: Object.values(BUILTIN_ROLES)
     };
@@ -24354,6 +24971,8 @@ var CodexRuntime = class extends EventEmitter {
     return payload;
   }
   async startTask({
+    backend = null,
+    title = null,
     prompt,
     cwd,
     role = null,
@@ -24370,8 +24989,8 @@ var CodexRuntime = class extends EventEmitter {
     if (typeof prompt !== "string" || !prompt.trim()) {
       throw new Error("`prompt` must be a non-empty string.");
     }
-    const resolvedCwd = path7.resolve(cwd || process6.cwd());
-    if (!fs7.existsSync(resolvedCwd)) {
+    const resolvedCwd = path10.resolve(cwd || process6.cwd());
+    if (!fs9.existsSync(resolvedCwd) || !fs9.statSync(resolvedCwd).isDirectory()) {
       throw new Error(`Working directory does not exist: ${resolvedCwd}`);
     }
     let roundtableBinding = null;
@@ -24389,15 +25008,21 @@ var CodexRuntime = class extends EventEmitter {
       if (!member) {
         throw new Error(`Member "${roundtableMember}" is not seated in room ${roundtableRoomId}.`);
       }
+      if (room.status !== "open") throw new Error("Roundtable is closed.");
+      if (backend && backend !== member.backend) throw new Error("Backend conflicts with this Roundtable seat.");
+      backend = member.backend;
       roundtableBinding = { roomId: room.roomId, memberName: member.name };
       if (!effectiveRole) effectiveRole = member.role;
       if (!effectiveEffort) effectiveEffort = member.effort;
       if (!effectiveName) effectiveName = member.name;
       memberInstructions = buildMemberSystemInstructions(room.roomId, member);
     }
-    const profile = resolveDispatchProfile({ role: effectiveRole, model, effort: effectiveEffort, sandbox });
+    backend ||= this.defaultBackend;
+    if (backend === this.host) throw new Error(`Use the host's native agent for a ${providerName(backend)} seat.`);
+    const profile = profileFor({ backend, role: effectiveRole, model, effort: effectiveEffort, sandbox });
     return this._startNewJob({
       name: effectiveName,
+      title,
       kind: roundtableBinding ? "roundtable" : kind,
       roundtable: roundtableBinding,
       conversation,
@@ -24405,14 +25030,18 @@ var CodexRuntime = class extends EventEmitter {
       cwd: resolvedCwd,
       prompt: prompt.trim(),
       enableAskParent,
-      developerInstructions: [WORKER_DEVELOPER_INSTRUCTIONS, memberInstructions, developerInstructions].filter(Boolean).join("\n\n")
+      developerInstructions: [WORKER_DEVELOPER_INSTRUCTIONS.split("\n").filter((line) => enableAskParent || !line.includes("ask_parent")).join("\n").replace("Antigravity", this.host === "codex" ? "Codex" : "Antigravity"), memberInstructions, developerInstructions].filter(Boolean).join("\n\n")
     });
   }
-  async _startNewJob({ name, kind, roundtable = null, conversation, profile, cwd, prompt, enableAskParent, developerInstructions, review }) {
+  async _startNewJob({ name, title, kind, roundtable = null, conversation, profile, cwd, prompt, enableAskParent, developerInstructions, review }) {
     const jobId = `${review ? "rev" : "job"}_${Date.now().toString(36)}_${crypto4.randomBytes(3).toString("hex")}`;
     const workerName = this._allocateName(name);
     const job = {
       id: jobId,
+      title: truncateText(title || "", 120) || null,
+      host: this.host,
+      backend: profile.backend,
+      ...profile.backend !== "codex" ? { instructions: developerInstructions, enableAskParent, modelDefault: profile.modelDefault, effortDefault: profile.effortDefault } : {},
       workerName,
       owner: this.owner,
       ...turnConversation(conversation),
@@ -24450,10 +25079,15 @@ var CodexRuntime = class extends EventEmitter {
       this._persistAndNotify(job, "created", generation);
       if (!this._canDispatch(job, generation)) return buildReportV2(job);
       let config2;
-      if (enableAskParent || roundtable) {
+      if (enableAskParent || roundtable || job.backend !== "codex") {
         await this.ensureIpcServer();
         if (!this._canDispatch(job, generation)) return buildReportV2(job);
         config2 = this._buildParentBridgeConfig(job.id, null, roundtable);
+      }
+      if (job.backend !== "codex") {
+        this._appendActivity(job, { type: "started", summary: `Started ${workerName} (${providerName(job.backend)} \xB7 ${job.model}/${job.effort})` });
+        launchExternal(this, job, prompt, config2.mcp_servers[PARENT_BRIDGE_SERVER]);
+        return buildReportV2(job);
       }
       const client = await this.ensureClient();
       if (!this._canDispatch(job, generation)) return buildReportV2(job);
@@ -24534,7 +25168,7 @@ var CodexRuntime = class extends EventEmitter {
       if (this.pendingStarts.get(threadId) === starting) this.pendingStarts.delete(threadId);
     }
   }
-  async continueTask({ jobId, prompt, model = null, effort = null, sandbox = null, conversation = null }) {
+  async continueTask({ jobId, prompt, backend = null, model = null, effort = null, sandbox = null, conversation = null }) {
     if (typeof prompt !== "string" || !prompt.trim()) {
       throw new Error("`prompt` must be a non-empty string.");
     }
@@ -24546,13 +25180,18 @@ var CodexRuntime = class extends EventEmitter {
       throw new Error(`Job ${found.id} (${found.workerName}) has no recorded threadId to continue.`);
     }
     const busy = (j) => new Error(
-      `Job ${j.id} (${j.workerName}) is currently "${j.status}". Use codex_steer for running turns or codex_answer for pending questions.`
+      `Job ${j.id} (${j.workerName}) is currently "${j.status}". Use ${this.toolPrefix}_steer for running turns or ${this.toolPrefix}_answer for pending questions.`
     );
     if (ACTIVE_STATUSES2.has(found.status)) throw busy(found);
+    const provider = found.backend || "codex";
+    if (backend && backend !== provider) throw new Error("Cannot change backend on a bound session.");
+    if (provider !== "codex" && sandbox && sandbox !== found.sandbox) throw new Error("Start a fresh worker to change its tool profile.");
+    if (found.roundtable && this.forum.loadRoom(found.roundtable.roomId)?.status !== "open") throw new Error("Roundtable is closed.");
+    if (provider !== "codex") profileFor({ backend: provider, model: model || found.model, effort: effort || found.effort, sandbox: found.sandbox });
     const observed = found.turnCount ?? 1;
     const generation = observed + 1;
     await this.ensureIpcServer();
-    const client = await this.ensureClient();
+    const client = provider === "codex" ? await this.ensureClient() : null;
     let job = null;
     try {
       this.store.updateJob(found.id, (fresh) => {
@@ -24560,7 +25199,10 @@ var CodexRuntime = class extends EventEmitter {
         if ((fresh.turnCount ?? 1) !== observed) {
           throw new Error(`Worker ${fresh.workerName} (${fresh.id}) ran another turn meanwhile; check its report, then resend.`);
         }
-        if (fresh.owner?.instanceId !== this.instanceId) this.loadedThreads.delete(fresh.threadId);
+        if ((fresh.backend || "codex") !== provider || fresh.threadId !== found.threadId) {
+          throw new Error("Worker binding changed. Inspect its current job before continuing.");
+        }
+        if (provider === "codex" && fresh.owner?.instanceId !== this.instanceId) this.loadedThreads.delete(fresh.threadId);
         this._retireTurn(fresh.id, fresh.turnId);
         if (conversation) Object.assign(fresh, turnConversation(conversation, fresh.conversationRoots));
         if (fresh._lastTotalUsage) fresh._usageBaseline = { ...fresh._lastTotalUsage };
@@ -24568,6 +25210,14 @@ var CodexRuntime = class extends EventEmitter {
         fresh.model = model?.trim() || fresh.model;
         fresh.effort = effort?.trim() || fresh.effort;
         fresh.sandbox = sandbox || fresh.sandbox || "workspace-write";
+        if (provider !== "codex") {
+          fresh.status = "queued";
+          if (model) fresh.modelDefault = false;
+          if (effort) fresh.effortDefault = false;
+          fresh.actualModel = null;
+          fresh.usage = null;
+          fresh.deniedActions = [];
+        }
         fresh.turnCount = generation;
         fresh.turnId = null;
         fresh.error = null;
@@ -24584,7 +25234,7 @@ var CodexRuntime = class extends EventEmitter {
         this.jobs.set(job.id, job);
       });
       if (!job) throw new Error(`Worker/job not found: ${jobId}`);
-      this.threadToJob.set(job.threadId, job.id);
+      if (client) this.threadToJob.set(job.threadId, job.id);
       this._appendActivity(job, {
         type: "continued",
         turnNumber: job.turnCount,
@@ -24593,6 +25243,11 @@ var CodexRuntime = class extends EventEmitter {
       });
       this._persistAndNotify(job, "started", generation);
       if (!this._canDispatch(job, generation)) return buildReportV2(job);
+      if (provider !== "codex") {
+        const config2 = this._buildParentBridgeConfig(job.id, null, job.roundtable);
+        launchExternal(this, job, prompt.trim(), config2.mcp_servers[PARENT_BRIDGE_SERVER]);
+        return buildReportV2(job);
+      }
       if (!this.loadedThreads.has(job.threadId)) {
         const config2 = this._buildParentBridgeConfig(job.id, job.threadId, job.roundtable || null);
         await client.request("thread/resume", {
@@ -24668,15 +25323,30 @@ var CodexRuntime = class extends EventEmitter {
     this._assertDrivable(job, "Steer");
     if (job.status === "needs_answer") {
       throw new Error(
-        `Worker ${job.workerName} is waiting on question ${job.pendingQuestion?.id}. Answer it with codex_answer first.`
+        `Worker ${job.workerName} is waiting on question ${job.pendingQuestion?.id}. Answer it with ${this.toolPrefix}_answer first.`
       );
     }
     if (job.status !== "running" || !job.threadId || !job.turnId) {
       throw new Error(
-        `Worker ${job.workerName} is not in an active steerable turn (status: ${job.status}). Use codex_continue to start a new turn.`
+        `Worker ${job.workerName} is not in an active steerable turn (status: ${job.status}). Use ${this.toolPrefix}_continue to start a new turn.`
       );
     }
     const generation = job.turnCount;
+    if (job.backend && job.backend !== "codex") {
+      const driver = this.external.get(job.id);
+      if (!driver || !this._canDispatch(job, generation)) throw new Error("Worker is no longer steerable.");
+      const id = driver.steer(message.trim());
+      return {
+        ok: true,
+        jobId: job.id,
+        worker: job.workerName,
+        threadId: job.threadId,
+        turnId: job.turnId,
+        status: job.status,
+        delivery: "queued",
+        id
+      };
+    }
     const client = await this.ensureClient();
     if (!this._canDispatch(job, generation)) throw new Error(`Worker ${job.id} is no longer steerable.`);
     await client.request("turn/steer", {
@@ -24720,6 +25390,9 @@ var CodexRuntime = class extends EventEmitter {
         `Question ID mismatch: expected "${job.pendingQuestion.id}", received "${questionId}". Refusing stale answer.`
       );
     }
+    if (job.pendingQuestion.kind === "action-approval" && (!questionId || !parseActionApprovalAnswer2(answer, job.pendingQuestion.options).valid)) {
+      throw new Error("Use the exact questionId and a displayed approval choice, or Deny: <guidance>.");
+    }
     const resolver = this.pendingQuestionResolvers.get(job.id);
     if (!resolver) {
       throw new Error(`Pending question "${job.pendingQuestion.id}" no longer has an active waiting bridge.`);
@@ -24756,6 +25429,7 @@ var CodexRuntime = class extends EventEmitter {
     };
   }
   async startReview({
+    backend = this.defaultBackend,
     cwd,
     mode = "adversarial",
     scope = "auto",
@@ -24767,9 +25441,12 @@ var CodexRuntime = class extends EventEmitter {
     name = null,
     conversation = null
   }) {
-    const resolvedCwd = path7.resolve(cwd || process6.cwd());
+    const resolvedCwd = path10.resolve(cwd || process6.cwd());
     const targetInfo = resolveReviewTarget(resolvedCwd, { scope, base, commit });
-    const profile = resolveDispatchProfile({
+    if (backend === this.host || backend === "antigravity") throw new Error("Read-only reviews require an external Claude or Codex worker.");
+    if (mode === "native" && backend !== "codex") throw new Error("Native review requires Codex. Use adversarial mode for Claude.");
+    const profile = profileFor({
+      backend,
       role: mode === "adversarial" ? "verify" : "review",
       model,
       effort,
@@ -24778,6 +25455,7 @@ var CodexRuntime = class extends EventEmitter {
     if (mode === "adversarial" || focus && focus.trim()) {
       const prompt = buildAdversarialReviewPrompt(targetInfo, focus);
       return this.startTask({
+        backend,
         prompt,
         conversation,
         cwd: targetInfo.repoRoot,
@@ -24839,7 +25517,12 @@ var CodexRuntime = class extends EventEmitter {
     job._cancelRequested = true;
     this._rejectPendingQuestion(job.id, new Error("Job cancelled by parent."));
     job.pendingQuestion = null;
-    const interruptSent = this.client && !this.client.closed && job.threadId && job.turnId ? await this._interruptTurn(job, this.client, job.turnId) : false;
+    const driver = this.external.get(job.id);
+    if (driver) {
+      driver.controller.abort();
+      await driver.done;
+    }
+    const interruptSent = driver ? true : (!job.backend || job.backend === "codex") && this.client && !this.client.closed && job.threadId && job.turnId ? await this._interruptTurn(job, this.client, job.turnId) : false;
     if (ACTIVE_STATUSES2.has(job.status)) {
       job.status = "cancelled";
       job.completedAt = nowIso2();
@@ -24878,8 +25561,8 @@ var CodexRuntime = class extends EventEmitter {
       };
     }
     const index = this.store.listIndex();
-    const normCwd = cwd ? path7.resolve(cwd) : null;
-    const workspace = normCwd ? index.filter((j) => !j.cwd || path7.resolve(j.cwd) === normCwd) : index;
+    const normCwd = cwd ? path10.resolve(cwd) : null;
+    const workspace = normCwd ? index.filter((j) => !j.cwd || path10.resolve(j.cwd) === normCwd) : index;
     const filtered = scope === "conversation" ? workspace.filter((job) => belongsTo(job, conversation)) : workspace;
     return {
       mode: "list",
@@ -24938,6 +25621,7 @@ var CodexRuntime = class extends EventEmitter {
     for (const jobId of [...this.pendingQuestionResolvers.keys()]) {
       this._rejectPendingQuestion(jobId, new Error("Server shutting down."));
     }
+    await Promise.allSettled([...this.external.keys()].map((jobId) => this.cancelJob({ jobId })));
     if (this.client) {
       await this.client.close();
       this.client = null;
@@ -24948,7 +25632,7 @@ var CodexRuntime = class extends EventEmitter {
     }
     if (this.ipcSocketPath) {
       try {
-        fs7.unlinkSync(this.ipcSocketPath);
+        fs9.unlinkSync(this.ipcSocketPath);
       } catch {
       }
       this.ipcSocketPath = null;
@@ -24958,7 +25642,7 @@ var CodexRuntime = class extends EventEmitter {
 };
 
 // server/lib/host-diagnostics.mjs
-import path8 from "node:path";
+import path11 from "node:path";
 var MAX_ENTRIES = 40;
 var MAX_DEPTH = 3;
 var SENSITIVE_KEY = /token|secret|passw|cookie|auth|credential|api[-_]?key|private|signature/i;
@@ -24971,7 +25655,7 @@ var HOST_FIELDS = /* @__PURE__ */ new Set(["theme", "displayMode", "availableDis
 var HOST_VARIABLE_NAME = /^--[a-z0-9-]{1,64}$/;
 var HOST_VARIABLE_VALUE = /^[a-zA-Z0-9\s#(),.%"'/+-]{1,200}$/;
 function diagnosticsPath(dataDir) {
-  return path8.join(path8.resolve(dataDir), "diagnostics", "host-metadata.json");
+  return path11.join(path11.resolve(dataDir), "diagnostics", "host-metadata.json");
 }
 function inHostVariables(source, keys) {
   return source === "hostContext" && keys[0] === "styles" && keys[1] === "variables";
@@ -25040,19 +25724,19 @@ function describeToolExtra(extra) {
 }
 
 // server/index.mjs
-var LIVE_APP_URI = "ui://anti-fugato/live.html";
 var LIVE_APP_MIME = "text/html;profile=mcp-app";
 var BUNDLED_LIVE_HTML_PATH = fileURLToPath2(new URL("./live-app.html", import.meta.url));
 var DEV_LIVE_HTML_PATH = fileURLToPath2(new URL("./dist/live-app.html", import.meta.url));
 function resolveLiveHtmlPath() {
-  if (fs8.existsSync(BUNDLED_LIVE_HTML_PATH)) return BUNDLED_LIVE_HTML_PATH;
+  if (fs10.existsSync(BUNDLED_LIVE_HTML_PATH)) return BUNDLED_LIVE_HTML_PATH;
   return DEV_LIVE_HTML_PATH;
 }
 function parseCliArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg.startsWith("--data-dir=")) {
+    if (arg === "--host=codex") opts.host = "codex";
+    else if (arg.startsWith("--data-dir=")) {
       opts.dataDir = arg.slice("--data-dir=".length);
     } else if (arg === "--data-dir" && argv[i + 1]) {
       opts.dataDir = argv[++i];
@@ -25068,9 +25752,9 @@ function parseCliArgs(argv) {
 }
 function readLiveAppHtml() {
   const overridePath = process7.env.ANTI_FUGATO_LIVE_HTML;
-  const target = overridePath ? path9.resolve(overridePath) : resolveLiveHtmlPath();
-  if (fs8.existsSync(target)) {
-    return fs8.readFileSync(target, "utf8");
+  const target = overridePath ? path12.resolve(overridePath) : resolveLiveHtmlPath();
+  if (fs10.existsSync(target)) {
+    return fs10.readFileSync(target, "utf8");
   }
   return `<!doctype html><html><body style="font-family:system-ui;padding:16px"><h3>Anti-Fugato Live UI not built</h3><p>Run <code>npm run build:ui</code> in the plugin directory.</p></body></html>`;
 }
@@ -25123,19 +25807,29 @@ function instrumentHostDiagnostics(server, dataDir) {
 }
 function createAntiFugatoServer(options = {}) {
   const runtime = new CodexRuntime(options);
+  const codexHost = runtime.host === "codex";
+  const name = codexHost ? "codex-fugato" : "anti-fugato";
+  const prefix = runtime.toolPrefix;
+  const LIVE_APP_URI = `ui://${name}/live.html`;
+  const backend = external_exports.enum(codexHost ? ["claude", "antigravity"] : ["codex", "claude"]).optional().describe(codexHost ? "Defaults to claude. Gemini uses antigravity and needs explicit danger-full-access." : "Defaults to codex. Set claude for Claude Code via claude -p.");
   const server = new McpServer(
-    { name: "anti-fugato", version: VERSION },
+    { name, version: VERSION },
     { capabilities: { tools: {}, resources: {} } }
   );
   instrumentHostDiagnostics(server, runtime.dataDir);
+  const register = server.registerTool.bind(server);
+  const registerWorker = (tool, config2, handler) => register(tool.replace(/^codex_/, prefix + "_"), {
+    ...config2,
+    description: config2.description?.replaceAll("codex_", prefix + "_")
+  }, handler);
   const requestConversation = (extra) => conversationFromMeta(extra?._meta, runtime.dataDir);
   const withConversation = (args, extra) => ({ ...args, conversation: requestConversation(extra) });
   server.registerResource(
     "codex-live-app",
     LIVE_APP_URI,
     {
-      title: "Anti-Fugato Codex Live Pane",
-      description: "Read/interactive live side pane for Codex workers, observed commands, touched files, pending ask_parent questions, and run journal.",
+      title: "Fugato Live Pane",
+      description: "Read/interactive live side pane for workers, observed commands, touched files, pending ask_parent questions, and run journal.",
       mimeType: LIVE_APP_MIME,
       _meta: {
         ui: { prefersBorder: false }
@@ -25154,22 +25848,46 @@ function createAntiFugatoServer(options = {}) {
       ]
     })
   );
-  server.registerTool(
+  registerWorker(
+    "codex_mode",
+    {
+      title: "Session orchestration mode",
+      description: "Read, enable or clear a workflow preference for this host conversation. The chair applies concurrency and round limits.",
+      inputSchema: {
+        action: external_exports.enum(["status", "on", "off"]),
+        mode: external_exports.enum(MODES).optional(),
+        depth: external_exports.enum(["quick", "thorough"]).optional(),
+        rounds: external_exports.number().int().min(1).max(3).optional(),
+        maxWorkers: external_exports.union([external_exports.number().int().min(1).max(64), external_exports.enum(["auto", "unlimited"])]).optional()
+      }
+    },
+    async (args, extra) => {
+      try {
+        const state = sessionMode(runtime.dataDir, requestConversation(extra), args);
+        return toolOk(state.mode ? `Session workflow: ${state.mode}. Apply the matching skill.` : "Session workflow off.", state);
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+  registerWorker(
     "codex_start",
     {
-      title: "Start Codex Worker",
-      description: "Start a bounded OpenAI Codex worker on a fresh Codex thread. Supports role presets, sandboxes (read-only / workspace-write / danger-full-access), mid-turn ask_parent questions, and optional waitSec for single-call synchronous completion on quick tasks.",
+      title: "Start Worker",
+      description: "Start a bounded worker on a new session. Supports role presets, provider-specific tool profiles, mid-turn ask_parent questions, and optional waitSec for single-call synchronous completion on quick tasks.",
       inputSchema: {
+        backend,
+        title: external_exports.string().min(1).max(120).optional().describe("Short public task label for Live and Herdr. Omit private details."),
         prompt: external_exports.string().min(1).describe("Bounded assignment brief with context, owned scope, and acceptance criteria."),
-        cwd: external_exports.string().optional().describe("Absolute working directory for Codex (defaults to current workspace)."),
-        role: external_exports.enum(ROLE_IDS).optional().describe("Optional role preset selecting Codex model, effort, and default sandbox."),
-        model: external_exports.string().optional().describe("Explicit Codex model override (e.g., gpt-6.2-sol, gpt-6.2-astra)."),
+        cwd: external_exports.string().optional().describe("Absolute working directory for the worker (defaults to current workspace)."),
+        role: external_exports.enum(ROLE_IDS).optional().describe("Optional role preset selecting worker model, effort, and default sandbox."),
+        model: external_exports.string().optional().describe("Explicit provider model or Claude alias."),
         effort: external_exports.string().optional().describe("Explicit reasoning effort override (low, medium, high, xhigh, max)."),
-        sandbox: external_exports.enum(VALID_SANDBOXES).optional().describe("Codex sandbox mode: read-only, workspace-write, or danger-full-access."),
+        sandbox: external_exports.enum(VALID_SANDBOXES).optional().describe("Claude read-only excludes shell and writes. Claude workspace-write is a tool profile, not an OS sandbox. Gemini requires explicit danger-full-access."),
         name: external_exports.string().optional().describe("Optional readable worker name (defaults to an auto-assigned scientist name)."),
         waitSec: external_exports.number().min(0).max(120).optional().describe("Optional seconds to wait immediately after starting (0 = return immediately; up to 120s)."),
-        enableAskParent: external_exports.boolean().optional().describe("Expose ask_parent MCP tool to Codex so it can pause and ask questions mid-turn (default: true)."),
-        roundtableRoomId: external_exports.string().optional().describe("Optional Roundtable roomId to bind this Codex worker to (injects forum_read & forum_post tools)."),
+        enableAskParent: external_exports.boolean().optional().describe("Expose ask_parent MCP tool to a worker so it can pause and ask questions mid-turn (default: true)."),
+        roundtableRoomId: external_exports.string().optional().describe("Optional Roundtable roomId to bind this worker to (injects forum_read & forum_post tools)."),
         roundtableMember: external_exports.enum(PERSONA_IDS).optional().describe("Seated persona name in the bound Roundtable room (e.g., conjecturer, critic, improver, steward, integrator, calibrator).")
       }
     },
@@ -25185,11 +25903,11 @@ function createAntiFugatoServer(options = {}) {
       }
     }
   );
-  server.registerTool(
+  registerWorker(
     "codex_wait",
     {
-      title: "Wait for Codex Worker",
-      description: "Event-driven wait for a running Codex worker. Returns immediately when the worker finishes, fails, cancels, or pauses with an ask_parent question (`needs_answer`), or returns a progress update after timeoutSec (default 45s, max 120s).",
+      title: "Wait for Worker",
+      description: "Event-driven wait for a running worker. Returns immediately when the worker finishes, fails, cancels, or pauses with an ask_parent question (`needs_answer`), or returns a progress update after timeoutSec (default 45s, max 120s).",
       inputSchema: {
         jobId: external_exports.string().min(1).describe("Job ID, worker name, or thread ID returned by codex_start / codex_review."),
         timeoutSec: external_exports.number().min(1).max(120).optional().describe("Max seconds to wait before returning progress (default: 45, max: 120)."),
@@ -25205,14 +25923,15 @@ function createAntiFugatoServer(options = {}) {
       }
     }
   );
-  server.registerTool(
+  registerWorker(
     "codex_continue",
     {
-      title: "Continue Codex Thread",
-      description: "Send a follow-up prompt or rework assignment on an existing Codex worker's thread, preserving its full prior context.",
+      title: "Continue Worker Session",
+      description: "Send a follow-up prompt or rework assignment on an existing worker's thread, preserving its full prior context.",
       inputSchema: {
         jobId: external_exports.string().min(1).describe("Existing job ID, worker name, or thread ID."),
         prompt: external_exports.string().min(1).describe("Follow-up brief, review feedback, or rework instructions."),
+        backend: backend.describe("Optional guard. Must match this worker."),
         model: external_exports.string().optional().describe("Optional model override for this turn."),
         effort: external_exports.string().optional().describe("Optional reasoning effort override for this turn."),
         sandbox: external_exports.enum(VALID_SANDBOXES).optional().describe("Optional sandbox override."),
@@ -25231,11 +25950,11 @@ function createAntiFugatoServer(options = {}) {
       }
     }
   );
-  server.registerTool(
+  registerWorker(
     "codex_steer",
     {
-      title: "Steer Running Codex Worker",
-      description: "Send mid-turn steering guidance directly into a currently running Codex turn (via Codex `turn/steer`) without interrupting or losing context.",
+      title: "Steer Running Worker",
+      description: "Steer the active worker. Claude queues a stream message and Gemini delivers through its next bridge response. Inspect delivery in status.",
       inputSchema: {
         jobId: external_exports.string().min(1).describe("Active job ID or worker name."),
         message: external_exports.string().min(1).describe("Steering note or correction to inject into the active turn.")
@@ -25245,7 +25964,7 @@ function createAntiFugatoServer(options = {}) {
       try {
         const res = await runtime.steerJob(withConversation(args, extra));
         return toolOk(
-          `Steered **${res.worker}** (\`${res.jobId}\`, turn \`${res.turnId}\`) mid-turn.`,
+          res.delivery === "queued" ? `Steering queued for ${res.worker}. Check delivery in status.` : `Steered **${res.worker}** (\`${res.jobId}\`, turn \`${res.turnId}\`) mid-turn.`,
           res
         );
       } catch (err) {
@@ -25253,11 +25972,11 @@ function createAntiFugatoServer(options = {}) {
       }
     }
   );
-  server.registerTool(
+  registerWorker(
     "codex_answer",
     {
-      title: "Answer Codex Worker Question",
-      description: "Answer a pending `ask_parent` question from a Codex worker so it unblocks and continues the exact same turn.",
+      title: "Answer Worker Question",
+      description: "Answer a pending `ask_parent` question from a worker so it unblocks and continues the exact same turn.",
       inputSchema: {
         jobId: external_exports.string().min(1).describe("Job ID or worker name."),
         questionId: external_exports.string().min(1).describe("Exact pending questionId from the `needs_answer` report."),
@@ -25281,19 +26000,20 @@ function createAntiFugatoServer(options = {}) {
       }
     }
   );
-  server.registerTool(
+  registerWorker(
     "codex_review",
     {
-      title: "Run Read-Only Codex Review",
-      description: "Run a strictly read-only Codex code review (native or adversarial) of uncommitted changes, branch diff against a base branch, or a specific commit.",
+      title: "Run Read-Only Worker Review",
+      description: "Run a read-only review (Codex native, or adversarial on Claude or Codex) of uncommitted changes, branch diff against a base branch, or a specific commit.",
       inputSchema: {
+        backend: codexHost ? external_exports.literal("claude").optional() : backend,
         cwd: external_exports.string().optional().describe("Path inside the target Git repository."),
-        mode: external_exports.enum(["adversarial", "native"]).optional().describe("Review mode: `adversarial` challenges assumptions/risks (default); `native` runs Codex built-in review."),
+        mode: (codexHost ? external_exports.literal("adversarial") : external_exports.enum(["adversarial", "native"])).optional().describe("Review mode: `adversarial` challenges assumptions/risks (default); `native` runs Codex built-in review."),
         scope: external_exports.enum(["auto", "working-tree", "branch", "commit"]).optional().describe("Diff scope (default: auto \u2014 dirty working tree if present, otherwise branch vs default base)."),
         base: external_exports.string().optional().describe("Base branch/ref for branch scope (e.g., main)."),
         commit: external_exports.string().optional().describe("Specific commit SHA when scope is commit."),
         focus: external_exports.string().optional().describe("Optional focus question or areas to scrutinize."),
-        model: external_exports.string().optional().describe("Optional Codex model override."),
+        model: external_exports.string().optional().describe("Optional worker model override."),
         effort: external_exports.string().optional().describe("Optional reasoning effort override."),
         name: external_exports.string().optional().describe("Optional worker name."),
         waitSec: external_exports.number().min(0).max(120).optional().describe("Optional seconds to wait immediately (default: 0).")
@@ -25311,11 +26031,11 @@ function createAntiFugatoServer(options = {}) {
       }
     }
   );
-  server.registerTool(
+  registerWorker(
     "codex_status",
     {
-      title: "Inspect Codex Worker Status & Evidence",
-      description: 'List recent/active Codex workers in this conversation (all workers when conversation metadata is unavailable). Use scope: "all" to include other and unknown conversations. Pass jobId to inspect one worker regardless of scope, with its full Evidence-First Report v2 (commandsRan, touchedFiles, pendingQuestion, summary, token usage).',
+      title: "Inspect Worker Status & Evidence",
+      description: 'List recent/active workers in this conversation (all workers when conversation metadata is unavailable). Use scope: "all" to include other and unknown conversations. Pass jobId to inspect one worker regardless of scope, with its full Evidence-First Report v2 (commandsRan, touchedFiles, pendingQuestion, summary, token usage).',
       inputSchema: {
         jobId: external_exports.string().optional().describe("Optional job ID, worker name, or thread ID to inspect in detail."),
         scope: external_exports.enum(["conversation", "all"]).optional().describe("List workers for this root conversation or all conversations."),
@@ -25330,18 +26050,18 @@ function createAntiFugatoServer(options = {}) {
           return toolOk(formatReportText(res.report), res.report);
         }
         const lines = [
-          `Codex workers: ${res.counts.running} running, ${res.counts.needsAnswer} needs_answer, ${res.counts.completed} completed, ${res.counts.failed} failed, ${res.counts.cancelled} cancelled.`,
+          `workers: ${res.counts.running} running, ${res.counts.needsAnswer} needs_answer, ${res.counts.completed} completed, ${res.counts.failed} failed, ${res.counts.cancelled} cancelled.`,
           `Scope: ${res.scope}. ${countLabel(res.otherConversations, "worker")} excluded by conversation.` + (res.scope === "conversation" ? ' Use scope: "all" to include other and unknown conversations.' : "")
         ];
         if (res.jobs.length === 0) {
-          lines.push("No Codex workers in this scope.");
+          lines.push("No workers in this scope.");
         } else {
           lines.push("");
           for (const j of res.jobs.slice(0, 15)) {
             const q = j.hasPendingQuestion ? ` \xB7 \u26A0 asks(${j.pendingQuestion.id})` : "";
             const files = j.touchedFileCount ? ` \xB7 ${j.touchedFileCount} files` : "";
             const cmds = j.commandCount ? ` \xB7 ${j.commandCount} cmds` : "";
-            lines.push(`- **${j.workerName}** (\`${j.id}\`) [${j.status}] ${j.model ?? ""}/${j.effort ?? ""}${cmds}${files}${q}`);
+            lines.push(`- **${j.workerName}** (\`${j.id}\`) [${j.status}] ${j.backend ?? "codex"} \xB7 ${j.model ?? ""}/${j.effort ?? ""}${cmds}${files}${q}`);
           }
         }
         return toolOk(lines.join("\n"), res);
@@ -25350,11 +26070,11 @@ function createAntiFugatoServer(options = {}) {
       }
     }
   );
-  server.registerTool(
+  registerWorker(
     "codex_cancel",
     {
-      title: "Cancel Codex Worker",
-      description: "Interrupt and stop an active Codex worker cleanly (preserves its thread and any edits already made).",
+      title: "Cancel Worker",
+      description: "Interrupt and stop an active worker cleanly (preserves its thread and any edits already made).",
       inputSchema: {
         jobId: external_exports.string().min(1).describe("Job ID or worker name to cancel.")
       }
@@ -25371,17 +26091,17 @@ function createAntiFugatoServer(options = {}) {
       }
     }
   );
-  server.registerTool(
+  registerWorker(
     "codex_models",
     {
-      title: "List Codex Models & Role Presets",
-      description: "Query live advertised models from the local Codex CLI and display Anti-Fugato's built-in role routing table.",
-      inputSchema: {}
+      title: "List Worker Models & Role Presets",
+      description: "Inspect backend model choices and role routing. Claude returns CLI aliases, Gemini and Codex use live model lists.",
+      inputSchema: { backend, cwd: external_exports.string().optional() }
     },
-    async () => {
+    async (args) => {
       try {
-        const data = await runtime.listModels();
-        const lines = ["### Advertised Codex Models"];
+        const data = await runtime.listModels(args.backend, args.cwd);
+        const lines = [`### ${data.backend} models`, data.source || "Advertised by CLI"];
         for (const m of data.models) {
           lines.push(`- \`${m.id}\`${m.isDefault ? " *(default)*" : ""} \u2014 efforts: ${m.efforts.join(", ") || "default"}`);
         }
@@ -25395,7 +26115,7 @@ function createAntiFugatoServer(options = {}) {
       }
     }
   );
-  server.registerTool(
+  registerWorker(
     "codex_journal",
     {
       title: "Read or Append Run Journal",
@@ -25406,8 +26126,11 @@ function createAntiFugatoServer(options = {}) {
         type: external_exports.enum(["goal", "verdict", "decision", "note"]).optional().describe("Entry category when action=add."),
         title: external_exports.string().optional().describe("Short title when action=add."),
         body: external_exports.string().optional().describe("Detailed criteria, evidence, or verdict notes when action=add."),
-        jobIds: external_exports.array(external_exports.string()).optional().describe("Linked Codex job IDs."),
-        verdict: external_exports.enum(["accepted", "reworked", "rejected", "pending"]).optional().describe("Acceptance verdict when type=verdict.")
+        jobIds: external_exports.array(external_exports.string()).optional().describe("Linked worker job IDs."),
+        mode: external_exports.enum(["pair", "duel", "ultra", "roundtable"]).optional(),
+        criteria: external_exports.number().int().nonnegative().optional().describe("Count of acceptance criteria."),
+        closed: external_exports.enum(["passed", "blocked", "abandoned"]).optional(),
+        verdict: external_exports.enum(["accepted", "reworked", "rework", "reassigned", "rejected", "pending"]).optional().describe("Acceptance verdict when type=verdict.")
       }
     },
     async (args, extra) => {
@@ -25422,7 +26145,8 @@ function createAntiFugatoServer(options = {}) {
           });
           return toolOk(`Recorded journal entry \`${entry.id}\` (${entry.type}): ${entry.title || entry.body.slice(0, 80)}`, entry);
         }
-        const entries = runtime.store.getJournal(args.cwd || null).slice(0, 20);
+        const viewer = requestConversation(extra);
+        const entries = runtime.store.getJournal(args.cwd || null).filter((e) => !viewer || e.conversation?.rootId === viewer.rootId).slice(0, 20);
         if (entries.length === 0) {
           return toolOk("Run Journal is empty.", { entries: [] });
         }
@@ -25443,14 +26167,14 @@ function createAntiFugatoServer(options = {}) {
     "forum_start",
     {
       title: "Start Roundtable Forum",
-      description: "Create a new Anti-Fugato Roundtable room with sealed opening round and epistemic personas (conjecturer, critic, steward, improver, integrator, calibrator). Supports mixing Codex workers and Antigravity Gemini subagents in the same forum.",
+      description: "Create a new Fugato Roundtable room with sealed opening round and epistemic personas (conjecturer, critic, steward, improver, integrator, calibrator). Supports mixing Claude, Codex and Gemini seats in the same forum.",
       inputSchema: {
         goal: external_exports.string().min(1).describe("Complete goal, constraints, and acceptance criteria for the roundtable."),
         title: external_exports.string().optional().describe("Optional short title for the room."),
         cwd: external_exports.string().optional().describe("Workspace directory for this roundtable."),
         intensity: external_exports.enum(INTENSITY_IDS).optional().describe("Roster preset: light (2), standard (3, default), deep (5), or full (6)."),
         roles: external_exports.array(external_exports.enum(PERSONA_IDS)).optional().describe("Optional explicit subset of personas overriding intensity."),
-        seats: external_exports.record(external_exports.enum(PERSONA_IDS), external_exports.enum(["codex", "antigravity"])).optional().describe("Optional per-persona backend assignment (defaults to codex; assign 'antigravity' for Gemini subagent seats).")
+        seats: external_exports.record(external_exports.enum(PERSONA_IDS), external_exports.enum(BACKENDS)).optional().describe("Optional per-persona assignment. Use the host name for a native seat.")
       }
     },
     async (args, extra) => {
@@ -25464,7 +26188,7 @@ function createAntiFugatoServer(options = {}) {
             (m) => `- **${m.name}** (${m.title} / ${m.label}) \xB7 backend: \`${m.backend}\` \xB7 role: \`${m.role}\` (${m.effort})`
           ),
           "",
-          '**Next:** Dispatch each Codex seat with `codex_start(..., roundtableRoomId="' + room.roomId + '", roundtableMember="<seat>")` and each Antigravity seat via `invoke_subagent` calling `forum_read` / `forum_post(..., asMember="<seat>")`. Open `codex_open_live(focusRoomId="' + room.roomId + '")` to watch live.'
+          `Dispatch external seats via ${prefix}_start with roundtableRoomId="${room.roomId}" and roundtableMember. Use native ${runtime.host} seats via forum_read / forum_post with asMember. Watch via ${prefix}_open_live.`
         ];
         return toolOk(lines.join("\n"), room);
       } catch (err) {
@@ -25552,6 +26276,7 @@ function createAntiFugatoServer(options = {}) {
       description: "Close an open Roundtable room and optionally append the chair's final acceptance decision.",
       inputSchema: {
         roomId: external_exports.string().min(1).describe("Roundtable room ID (rt-...)."),
+        candidate: external_exports.number().int().positive().optional().describe("Candidate post number to accept. Requires a finding from another member."),
         decisionTitle: external_exports.string().max(160).optional().describe("Headline for the closing chair decision."),
         decisionBody: external_exports.string().max(4e3).optional().describe("Accepted candidate, supporting evidence, rejected alternatives, and remaining dissent."),
         refs: external_exports.array(external_exports.string().max(512)).max(16).optional().describe("Supporting references.")
@@ -25569,30 +26294,30 @@ function createAntiFugatoServer(options = {}) {
       }
     }
   );
-  server.registerTool(
+  registerWorker(
     "codex_open_live",
     {
-      title: "Codex Live",
-      description: "Open or refresh the interactive Codex Live side pane showing the shared Workers + Roundtables timeline, real-time commands, touched files, pending ask_parent questions, roundtable forum threads, token usage, and run journal at zero model token cost.",
+      title: "Fugato Live",
+      description: "Open or refresh the interactive Fugato Live side pane showing the shared Workers + Roundtables timeline, real-time commands, touched files, pending ask_parent questions, roundtable forum threads, token usage, and run journal at zero model token cost.",
       inputSchema: {
         focusJobId: external_exports.string().optional().describe("Optional job ID or worker name to pre-select in the live pane."),
         focusRoomId: external_exports.string().optional().describe("Optional roundtable room ID to pre-select in the live pane.")
       },
       _meta: {
         ui: { resourceUri: LIVE_APP_URI },
-        "com.google.antigravity/ui": {
+        ...!codexHost && { "com.google.antigravity/ui": {
           entrypoints: [
-            { type: "aux_pane", title: "Codex Live" },
-            { type: "global", title: "Codex Live" }
+            { type: "aux_pane", title: "Fugato Live" },
+            { type: "global", title: "Fugato Live" }
           ]
-        }
+        } }
       }
     },
     async (args, extra) => {
       const viewer = requestConversation(extra);
       const state = runtime.getLiveState({ viewer });
       const scoped = state.scopedCounts;
-      const summary = scoped ? `Codex Live opened: this conversation has ${scoped.running} running, ${scoped.needsAnswer} waiting for an answer, ${countLabel(scoped.openRooms, "open roundtable")} (${countLabel(scoped.total, "worker")}); ${countLabel(state.counts.total - scoped.total, "more worker")} in other conversations.` : `Codex Live opened (${state.counts.running} running, ${state.counts.needsAnswer} waiting for answer, ${state.counts.openRooms} open roundtables, ${state.counts.total} workers).`;
+      const summary = scoped ? `Fugato Live \xB7 this conversation has ${scoped.running} running, ${scoped.needsAnswer} waiting for an answer, ${countLabel(scoped.openRooms, "open roundtable")} (${countLabel(scoped.total, "worker")}); ${countLabel(state.counts.total - scoped.total, "more worker")} in other conversations.` : `Fugato Live (${state.counts.running} running, ${state.counts.needsAnswer} waiting for answer, ${state.counts.openRooms} open roundtables, ${state.counts.total} workers).`;
       return toolOk(summary, {
         ...state,
         focusJobId: runtime.resolveJob(args?.focusJobId, viewer)?.id ?? args?.focusJobId ?? null,
@@ -25604,8 +26329,8 @@ function createAntiFugatoServer(options = {}) {
   server.registerTool(
     "app_poll_state",
     {
-      title: "Poll Codex Live State",
-      description: "App-only poll endpoint for the Codex Live MCP App.",
+      title: "Poll Fugato Live State",
+      description: "App-only poll endpoint for the Fugato Live MCP App.",
       inputSchema: {},
       _meta: APP_ONLY_META
     },
@@ -25617,7 +26342,7 @@ function createAntiFugatoServer(options = {}) {
   server.registerTool(
     "app_report_host_context",
     {
-      title: "Report Codex Live Host Context",
+      title: "Report Fugato Live Host Context",
       description: "App-only diagnostics: records the MCP App host context shape once per pane load.",
       inputSchema: {
         context: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
@@ -25642,7 +26367,7 @@ function createAntiFugatoServer(options = {}) {
     "app_answer_question",
     {
       title: "Answer Question From Live Pane",
-      description: "App-only tool allowing the user to answer a pending ask_parent question directly from Codex Live.",
+      description: "App-only tool allowing the user to answer a pending ask_parent question directly from Fugato Live.",
       inputSchema: {
         jobId: external_exports.string().min(1),
         questionId: external_exports.string().min(1),
@@ -25663,7 +26388,7 @@ function createAntiFugatoServer(options = {}) {
     "app_steer_worker",
     {
       title: "Steer Worker From Live Pane",
-      description: "App-only tool allowing the user to send mid-turn steering from Codex Live.",
+      description: "App-only tool allowing the user to send mid-turn steering from Fugato Live.",
       inputSchema: {
         jobId: external_exports.string().min(1),
         message: external_exports.string().min(1)
@@ -25683,7 +26408,7 @@ function createAntiFugatoServer(options = {}) {
     "app_continue_worker",
     {
       title: "Continue Worker Thread From Live Pane",
-      description: "App-only tool allowing the user to send a follow-up prompt on a completed Codex thread from Codex Live.",
+      description: "App-only tool allowing the user to send a follow-up prompt on a completed worker session from Fugato Live.",
       inputSchema: {
         jobId: external_exports.string().min(1),
         prompt: external_exports.string().min(1)
@@ -25703,7 +26428,7 @@ function createAntiFugatoServer(options = {}) {
     "app_cancel_worker",
     {
       title: "Cancel Worker From Live Pane",
-      description: "App-only tool allowing the user to cancel an active Codex worker from Codex Live.",
+      description: "App-only tool allowing the user to cancel an active worker from Fugato Live.",
       inputSchema: {
         jobId: external_exports.string().min(1)
       },
@@ -25722,7 +26447,7 @@ function createAntiFugatoServer(options = {}) {
     "app_forum_post",
     {
       title: "Post Chair Decision or Note From Live Pane",
-      description: "App-only tool allowing the user (Chair) to post a decision, question, or comment in a Roundtable directly from Codex Live.",
+      description: "App-only tool allowing the user (Chair) to post a decision, question, or comment in a Roundtable directly from Fugato Live.",
       inputSchema: {
         roomId: external_exports.string().min(1),
         kind: external_exports.enum(EVENT_KINDS),
@@ -25753,7 +26478,7 @@ function createAntiFugatoServer(options = {}) {
     "app_forum_close",
     {
       title: "Close Roundtable From Live Pane",
-      description: "App-only tool allowing the user (Chair) to close a Roundtable room from Codex Live.",
+      description: "App-only tool allowing the user (Chair) to close a Roundtable room from Fugato Live.",
       inputSchema: {
         roomId: external_exports.string().min(1),
         decisionBody: external_exports.string().max(4e3).optional()
@@ -25774,9 +26499,9 @@ function createAntiFugatoServer(options = {}) {
 function isDirectExecution() {
   if (!process7.argv[1]) return false;
   try {
-    return fs8.realpathSync(process7.argv[1]) === fs8.realpathSync(fileURLToPath2(import.meta.url));
+    return fs10.realpathSync(process7.argv[1]) === fs10.realpathSync(fileURLToPath2(import.meta.url));
   } catch {
-    return path9.resolve(process7.argv[1]) === fileURLToPath2(import.meta.url);
+    return path12.resolve(process7.argv[1]) === fileURLToPath2(import.meta.url);
   }
 }
 if (isDirectExecution()) {

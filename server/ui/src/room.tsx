@@ -2,7 +2,7 @@
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Composer } from "./composer";
-import { compactNumber, plural, postHeadline, relativeAge, statusLabel } from "./format";
+import { providerLabel, compactNumber, plural, postHeadline, relativeAge, statusLabel } from "./format";
 import type { LiveRoom, RoundtableMember, RoundtablePost } from "./types";
 import { Icon, Markdown, Meta, RoomSeal, Seal, Tabs } from "./ui";
 
@@ -78,7 +78,7 @@ function radioKeys<T extends string>(e: KeyboardEvent, values: readonly T[], cur
 
 function backendLabel(m?: RoundtableMember): string {
   if (!m) return "";
-  return m.backend === "antigravity" ? "Gemini" : "Codex";
+  return providerLabel(m.backend);
 }
 
 function Post({ room, item, now, member, onReply, onOpenRef }: { room: LiveRoom; item: Threaded; now: number; member?: RoundtableMember; onReply: () => void; onOpenRef: (ref: string) => void }) {

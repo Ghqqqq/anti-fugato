@@ -12,6 +12,7 @@ import {
   relativeAge,
   seatName,
   shortModel,
+  providerLabel,
   splitPath,
   statusLabel,
   untilLabel
@@ -54,10 +55,10 @@ function useFold(id: string): [boolean, () => void] {
 function CommandRow({ id, entry, running, cwd }: { id: string; entry: ActivityEntry; running: boolean; cwd?: string | null }) {
   const [open, toggle] = useFold(id);
   const command = displayCommand(entry.command || entry.summary, cwd);
-  const failed = !running && entry.exitCode != null && entry.exitCode !== 0;
+  const failed = !running && (entry.status === "failed" || entry.status === "interrupted" || (entry.exitCode != null && entry.exitCode !== 0));
   const expandable = Boolean(entry.outputSnippet) || command.length > 60;
   const icon = running ? <span class="spinner" /> : failed ? <Icon name="x" size={13} /> : <Icon name={isTestCommand(command) ? "check" : "terminal"} size={13} />;
-  const aside = running ? "running" : failed ? `exit ${entry.exitCode}` : formatDuration(entry.durationMs);
+  const aside = running ? "running" : failed ? (entry.exitCode == null ? entry.status : `exit ${entry.exitCode}`) : formatDuration(entry.durationMs);
   return (
     <div class="tl-item cmd" data-state={running ? "running" : failed ? "failed" : "ok"} data-open={open || undefined}>
       <button type="button" class="tl-line" onClick={expandable ? toggle : undefined} aria-expanded={expandable ? open : undefined} disabled={!expandable}>
@@ -169,11 +170,12 @@ function FileRow({ id, entry, cwd, onOpen }: { id: string; entry: { path?: strin
 function QuestionCard({ job, q, busy, now, onAnswer }: { job: LiveJob; q: PendingQuestion; busy: boolean; now: number; onAnswer: (a: string) => void }) {
   const options = Array.isArray(q.options) ? q.options.filter(Boolean) : [];
   const expiry = untilLabel(q.expiresAt, now);
+  const approval = q.kind === "action-approval";
   return (
     <section class="question" aria-label={`${job.workerName} is asking`}>
       <div class="question-head">
         <Icon name="question" size={14} />
-        <span>{job.workerName} is waiting for you</span>
+        <span>{job.workerName} {approval ? "requests permission" : "is waiting for you"}</span>
         {expiry ? <span class="question-expiry">{expiry}</span> : null}
       </div>
       <p class="question-text">{q.question}</p>
@@ -182,13 +184,13 @@ function QuestionCard({ job, q, busy, now, onAnswer }: { job: LiveJob; q: Pendin
         <div class="options" role="group" aria-label="Suggested answers">
           {options.map((opt, i) => (
             <button key={opt} type="button" class="option" disabled={busy} onClick={() => onAnswer(opt)}>
-              <kbd>{i + 1}</kbd>
+              {approval ? null : <kbd>{i + 1}</kbd>}
               <span>{opt}</span>
             </button>
           ))}
         </div>
       ) : null}
-      <p class="question-foot">{options.length ? "Pick one, or write your own answer below." : "Write your answer below."} Codex resumes the same turn.</p>
+      <p class="question-foot">{approval ? "Review the full action. Choose Allow once or Deny, or type “Deny: <guidance>”." : options.length ? "Pick one, or write your own answer below." : "Write your answer below."} The worker resumes the same turn.</p>
     </section>
   );
 }
@@ -270,13 +272,13 @@ function Node({ node, job, actions }: { node: TimelineNode; job: LiveJob; action
 function EvidenceTab({ job, actions }: { job: LiveJob; actions: WorkerActions }) {
   const commands = job.commandsRan || [];
   const files = job.touchedFiles || [];
-  const failed = commands.filter(c => c.exitCode != null && c.exitCode !== 0).length;
+  const failed = commands.filter(c => c.status === "failed" || (c.exitCode != null && c.exitCode !== 0)).length;
   const added = files.reduce((s, f) => s + (f.added || 0), 0);
   const removed = files.reduce((s, f) => s + (f.removed || 0), 0);
   const u = job.usage;
   return (
     <div class="evidence">
-      <p class="evidence-note">Recorded by the runtime from Codex app-server events, separate from what Codex says it did.</p>
+      <p class="evidence-note">Recorded from {providerLabel(job.backend)} execution events. Model claims are shown separately.</p>
 
       <section class="ev-section">
         <h3 class="ev-title">
@@ -291,7 +293,7 @@ function EvidenceTab({ job, actions }: { job: LiveJob; actions: WorkerActions })
                 id={`${job.id}:ev-cmd-${i}`}
                 running={c.status === "inProgress"}
                 cwd={job.cwd}
-                entry={{ type: "command", command: c.command, exitCode: c.exitCode, durationMs: c.durationMs, outputSnippet: c.outputSnippet, summary: c.command }}
+                entry={{ type: "command", command: c.command, status: c.status, exitCode: c.exitCode, durationMs: c.durationMs, outputSnippet: c.outputSnippet, summary: c.command }}
               />
             ))}
           </div>
@@ -348,8 +350,9 @@ function EvidenceTab({ job, actions }: { job: LiveJob; actions: WorkerActions })
 
 function BriefTab({ job, now }: { job: LiveJob; now: number }) {
   const rows: Array<[string, string | undefined | null]> = [
+    ["Provider", providerLabel(job.backend)],
     ["Model", [job.model, job.effort && `${job.effort} effort`].filter(Boolean).join(", ")],
-    ["Sandbox", job.sandbox],
+    [job.backend === "claude" ? "Tool profile" : "Sandbox", job.sandbox],
     ["Role", job.role],
     ["Working directory", job.cwd],
     ["Thread", job.threadId],
@@ -394,7 +397,7 @@ export function WorkerDetail({ job, room, now, busy, actions, onBack }: { job: L
   const waiting = job.status === "needs_answer" && !!job.pendingQuestion;
   const nodes = projectTimeline(job);
   const commands = job.commandsRan || [];
-  const failedCmds = commands.filter(c => c.exitCode != null && c.exitCode !== 0).length;
+  const failedCmds = commands.filter(c => c.status === "failed" || (c.exitCode != null && c.exitCode !== 0)).length;
   const files = job.touchedFiles || [];
 
   useEffect(() => {
@@ -425,7 +428,7 @@ export function WorkerDetail({ job, room, now, busy, actions, onBack }: { job: L
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const { job: j, tab: t, busy: b, waiting: w, actions: a } = latest.current;
-      if (!w || t !== "activity" || b || !j.pendingQuestion) return;
+      if (!w || t !== "activity" || b || !j.pendingQuestion || j.pendingQuestion.kind === "action-approval") return;
       const target = e.target as HTMLElement;
       if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -440,7 +443,7 @@ export function WorkerDetail({ job, room, now, busy, actions, onBack }: { job: L
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const metaModel = [shortModel(job.model), job.effort].filter(Boolean).join(" ");
+  const metaModel = [providerLabel(job.backend), shortModel(job.model), job.effort].filter(Boolean).join(" ");
 
   let composer;
   if (waiting) {

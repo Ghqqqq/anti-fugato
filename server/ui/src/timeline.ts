@@ -17,7 +17,7 @@ export function projectTimeline(job: LiveJob): TimelineNode[] {
   const activity = job.activity || [];
   const active = job.status === "running" || job.status === "queued" || job.status === "needs_answer";
   const finishedItems = new Set(
-    activity.filter(a => a.itemId && (a.type === "command" || a.type === "tool")).map(a => a.itemId!)
+    activity.filter(a => a.itemId && (a.type === "command" || a.type === "tool" || a.type === "denied")).map(a => a.itemId!)
   );
 
   const answers = new Map<string, AnsweredQuestion>();
@@ -79,9 +79,12 @@ export function projectTimeline(job: LiveJob): TimelineNode[] {
         nodes.push({ kind: "file", key, entry: { ...a, diffSnippet: a.diffSnippet ?? f?.diffSnippet ?? null } });
         return;
       }
-      case "steer":
-        nodes.push({ kind: "steer", key, text: a.summary.replace(/^Steered mid-turn:\s*/, ""), ts: a.ts });
+      case "steer": {
+        const note = a.itemId && job.steers?.find(s => s.id === a.itemId);
+        const text = note ? `${note.message} · ${note.delivery}` : a.summary.replace(/^Steered mid-turn:\s*/, "");
+        nodes.push({ kind: "steer", key, text, ts: a.ts });
         return;
+      }
       case "question": {
         const qid = a.questionId || "";
         if (qid && job.pendingQuestion?.id === qid) return;
@@ -111,6 +114,8 @@ export function projectTimeline(job: LiveJob): TimelineNode[] {
       case "web_search":
         nodes.push({ kind: "tool", key, label: a.summary, running: false });
         return;
+      case "notice":
+      case "denied":
       case "error":
         nodes.push({ kind: "error", key, text: a.text ? `${a.summary}: ${a.text}` : a.summary });
         return;
@@ -126,7 +131,7 @@ export function projectTimeline(job: LiveJob): TimelineNode[] {
         kind: "command",
         key: `cmd-fallback-${i}`,
         running: false,
-        entry: { type: "command", command: c.command, exitCode: c.exitCode, durationMs: c.durationMs, outputSnippet: c.outputSnippet, summary: c.command }
+        entry: { type: "command", command: c.command, status: c.status, exitCode: c.exitCode, durationMs: c.durationMs, outputSnippet: c.outputSnippet, summary: c.command }
       });
     });
   }

@@ -70,6 +70,8 @@ export interface LiveJob {
   conversation?: Conversation | null;
   conversationRoots?: string[] | null;
   workerName: string;
+  backend?: string;
+  title?: string | null;
   kind?: string;
   status: string;
   role?: string | null;
@@ -92,7 +94,7 @@ export interface LiveJob {
   commandsRan?: CommandRecord[];
   touchedFiles?: TouchedFile[];
   activity?: ActivityEntry[];
-  steers?: { ts: string; message: string }[];
+  steers?: { ts: string; message: string; id?: string; delivery?: string }[];
   usage?: {
     inputTokens?: number;
     cachedInputTokens?: number;

@@ -1,32 +1,23 @@
 ---
 name: codex-orchestrate
-description: Orchestrate broad or open-ended engineering tasks by combining parallel Antigravity native subagents and OpenAI Codex workers with isolated workspaces, role routing, sealed-first-round exploration, and live monitoring.
+description: Choose a Fugato workflow, inspect model routing and manage live external workers, steering, cancellation and handoff.
 ---
 
-# Codex + Antigravity Multi-Worker Orchestration
+## Routing and recovery
 
-Combine **Antigravity native subagents** (`invoke_subagent` / `run_workflow`) with **OpenAI Codex workers** (`codex-worker` subagent / `anti-fugato` MCP tools) as one unified polyphonic team.
+For a question about availability call `codex_models` for the requested backend. CLI aliases do not establish account access. Test a small read-only assignment only when execution is wanted. Report missing executables, login failures and unsupported settings separately.
 
-## Role Routing Guide
+Use Pair for one owned change, Duel for a contested claim, Ultra for parallel areas and Roundtable for open exploration. Use Review for a read-only diff. Read the matching sibling skill before dispatch. Preserve an explicitly requested workflow.
 
-| Need | Recommended Worker | Isolation |
-| --- | --- | --- |
-| Fast repo exploration / research / broad reading | Antigravity `research` subagent or `codex-worker` (`--role scan` / `investigate`) | `inherit` (read-only) |
-| Routine feature implementation & tests | `codex-worker` (`--role implement`) or Antigravity `self` subagent | `share` / `branch` (or disjoint paths) |
-| Hard bugs / concurrency / subtle state machines | `codex-worker` (`--role debug`, `gpt-6.2-astra` / `xhigh`) | `share` / `branch` |
-| Independent architecture / alternative design | Parallel Antigravity subagent + `codex-worker` (`--role architect`) | `inherit` (read-only) |
-| Adversarial code review / verification | `codex_review(mode="adversarial")` or `codex-worker` (`--role verify`) | `inherit` (read-only) |
+Use `codex_status` to discover current jobs, then inspect by exact job ID. In an MCP Apps host open `codex_open_live` with a focused job or room. A terminal can use the same structured status and wait tools. A worker owned by another live client must be steered or cancelled from that client. If an owner died, inspect partial edits and recorded evidence before resuming. Finish or explicitly hand off each outstanding worker.
 
-## Workflow
+## Host and dispatch
 
-1. **Anchor the Run**:
-   - Record the top-level goal and acceptance criteria via `codex_journal(action="add", type="goal", ...)`.
-   - Call `codex_open_live()` if the user wants the live side pane open while parallel workers run.
+Antigravity chairs. The default external backend is `codex` via app-server. Use `backend="claude"` for Claude Code print mode. Gemini is native to Antigravity. Prefer `codex-worker` or `claude-worker` for native isolation and relay, or use `codex_start` directly for a bound seat or a single job. A separate branch workspace protects overlapping writers. Native Codex review is also available with `mode="native"` and no focus. Example seat map: `{"conjecturer":"antigravity","critic":"claude","improver":"codex"}`.
 
-2. **Fan Out Cleanly**:
-   - For parallel read-only scouting or sealed first-round design/roundtable exploration: dispatch multiple workers in parallel (mixing Antigravity native subagents + `codex-worker`s with `Model: "flash_lite"`). Keep first-round perspectives independent before sharing findings.
-   - For parallel code implementation: give each writer either an isolated Antigravity workspace (`Workspace: "share"` or `"branch"`) OR strictly disjoint file paths. Never let two writers edit the same file concurrently.
-
-3. **Coordinate & Verify**:
-   - Respond promptly to any `needs_answer` questions (`send_message` / `codex_answer`) and use `codex_steer` when requirements evolve mid-flight.
-   - Integrate accepted changes, verify every worker's `evidence.commandsRan` + actual diffs, run final integration tests yourself, and record verdicts in `codex_journal`.
+- Use `codex_mode(action="status")` for a saved preference. Apply `on` or `off` only when requested. Keep one-shot choices local to the task. Persist `mode` and any requested Ultra depth and worker limit or Duel rounds with `action="on"`. Control-only requests start no work.
+- Record `codex_journal(action="add", type="goal", mode=selectedWorkflow, title=shortGoal, criteria=count, body=numberedChecks)`. Use short non-sensitive labels for the journal and every job's `title`. Herdr and the phone display these labels.
+- Call `codex_start` with `backend`, absolute `cwd`, `title`, `role` and a self-contained `prompt`. Workers receive their own brief, not the chair's chat. Include context, ownership, exclusions and verifiable checks. Use `scan`, `investigate`, `review` or `verify` for inspection. Claude's read-only profile excludes shell and write tools. Claude's workspace-write profile offers confined workspace tools and CLI-managed Bash permissions. Neither profile creates an OS sandbox.
+- Save the returned job ID. Wait with `codex_wait` in bounded intervals. For `needs_answer` inspect the exact question and send `codex_answer` with its job ID and current question ID. For action approvals review the complete operation, scope and user authorization. Use an offered answer or `Deny: <reason>`. Never broaden permissions to get past a denial.
+- Use `codex_steer` only on running jobs, then check receipt and delivery. Claude reads queued stream messages. Gemini picks up notes at its next bridge response or eligible denial recovery. Inspect unconfirmed steering before resending. Use `codex_continue` for a completed thread and `codex_cancel` to stop it. Keep provider and tool profile fixed.
+- Read `codex_status(jobId=..., includeDetails=true)`. Compare observed commands, actual files and independent checks with the criteria. An omitted exit code remains unknown. Record `type="verdict"` with `jobIds` and `verdict="accepted"`, `"rework"` or `"reassigned"`. Mark the final journal entry `closed="passed"`, `"blocked"` or `"abandoned"` only after the entire run ends.

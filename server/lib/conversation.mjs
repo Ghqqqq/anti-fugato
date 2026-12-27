@@ -56,6 +56,9 @@ export function lookupRoot(dataDir, conversationId) {
  */
 export function conversationFromMeta(meta, dataDir = null) {
   const m = meta && typeof meta === "object" ? meta : {};
+  const turn = m["x-codex-turn-metadata"];
+  const thread = cleanId(turn?.thread_id) || cleanId(m.threadId);
+  if (thread && !m[META_KEYS.conversation]) return { id: thread, rootId: thread, parentId: null, agentName: null };
   const id = cleanId(m[META_KEYS.conversation]);
   if (!id) return null;
   const rootId = cleanId(m[META_KEYS.root]) || lookupRoot(dataDir, id) || id;

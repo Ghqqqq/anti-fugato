@@ -8,6 +8,9 @@ import { performance } from "node:perf_hooks";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { launchExternal } from "./external-turn.mjs";
+import { executable, externalModels, profileFor, providerName } from "./providers.mjs";
+import { parseActionApprovalAnswer } from "../fugato/server-requests.mjs";
 import { CodexAppServerClient } from "./app-server-client.mjs";
 import { storedConversation, withRoot } from "./conversation.mjs";
 import { ForumStore, formatForumReadText } from "./forum.mjs";
@@ -19,7 +22,7 @@ import {
   truncateText,
   WORKER_DEVELOPER_INSTRUCTIONS
 } from "./report.mjs";
-import { BUILTIN_ROLES, resolveDispatchProfile } from "./roles.mjs";
+import { BUILTIN_ROLES } from "./roles.mjs";
 import { buildMemberSystemInstructions } from "./roundtable-personas.mjs";
 import { InstanceRegistry } from "./instances.mjs";
 import { LockBusyError, StateStore, summarizeJobForIndex } from "./state-store.mjs";
@@ -92,9 +95,14 @@ function liveCounts(jobs, rooms) {
 export class CodexRuntime extends EventEmitter {
   constructor(options = {}) {
     super();
+    this.host = options.host === "codex" ? "codex" : "antigravity";
+    this.toolPrefix = this.host === "codex" ? "fugato" : "codex";
+    this.defaultBackend = this.host === "codex" ? "claude" : "codex";
+    this.external = new Map();
+    this.bins = { claude: options.claudeBin, antigravity: options.agyBin };
     this.dataDir = path.resolve(
       options.dataDir ||
-        process.env.ANTI_FUGATO_DATA_DIR ||
+        (this.host === "codex" ? path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugin_data", "codex-fugato") : process.env.ANTI_FUGATO_DATA_DIR) ||
         path.join(os.homedir(), ".gemini", "anti-fugato-data")
     );
     this.codexBin = options.codexBin || process.env.ANTI_FUGATO_CODEX_BIN || "codex";
@@ -104,6 +112,7 @@ export class CodexRuntime extends EventEmitter {
 
     this.store = new StateStore(this.dataDir);
     this.forum = new ForumStore(this.dataDir);
+    this.forum.defaultBackend = this.defaultBackend;
     this.store.reconcileIndex();
     this._lastReconcileAt = Date.now();
     const existingNames = this.store.listIndex().map(j => j.workerName).filter(Boolean);
@@ -180,11 +189,14 @@ export class CodexRuntime extends EventEmitter {
 
   _handleIpcConnection(socket) {
     let buffer = "";
+    socket.on("error", () => socket.destroy());
     socket.setEncoding("utf8");
-    socket.on("data", chunk => {
+    const read = chunk => {
       buffer += chunk;
+      if (buffer.length > 4 * 1024 * 1024) return socket.destroy();
       const idx = buffer.indexOf("\n");
       if (idx < 0) return;
+      socket.off("data", read);
       const line = buffer.slice(0, idx);
       buffer = "";
 
@@ -196,7 +208,25 @@ export class CodexRuntime extends EventEmitter {
         return;
       }
 
-      if (!req || req.token !== this.ipcToken) {
+      const driver = this.external.get(req?.jobId);
+      if (driver && driver.token === req.token && !driver.controller.signal.aborted && this._isLocal(driver.job)) {
+        const name = req.type === "workspace" ? req.name : req.type;
+        if (!driver.tools.includes(name) || driver.job._cancelRequested ||
+            (req.type.startsWith("forum_") && (driver.job.roundtable?.roomId !== req.roomId || driver.job.roundtable?.memberName !== req.memberName))) {
+          return socket.end(JSON.stringify({ ok: false, error: "Unbound bridge operation." }) + "\n");
+        }
+        const end = socket.end.bind(socket);
+        socket.end = line => {
+          const response = JSON.parse(line);
+          if (response.ok) response.notes = driver.notes();
+          return end(JSON.stringify(response) + "\n");
+        };
+        if (req.type === "workspace") {
+          void driver.workspace(name, req.args).then(result => socket.end(JSON.stringify({ok: true, result})),
+            err => socket.end(JSON.stringify({ok: false, error: err.message})));
+          return;
+        }
+      } else if (!req || req.token !== this.ipcToken) {
         socket.end(`${JSON.stringify({ ok: false, error: "Unauthorized IPC token" })}\n`);
         return;
       }
@@ -242,7 +272,8 @@ export class CodexRuntime extends EventEmitter {
       } else {
         socket.end(`${JSON.stringify({ ok: false, error: `Unknown IPC request type: ${req.type}` })}\n`);
       }
-    });
+    };
+    socket.on("data", read);
   }
 
   _handleAskParent(req, socket) {
@@ -388,6 +419,7 @@ export class CodexRuntime extends EventEmitter {
     this.loadedThreads.clear();
     // Fail any in-flight jobs owned by this dead app-server
     for (const job of this.jobs.values()) {
+      if (job.backend && job.backend !== "codex") continue;
       if (job.status === "running" || job.status === "queued" || job.status === "needs_answer") {
         this._rejectPendingQuestion(job.id, err);
         job.status = job._cancelRequested ? "cancelled" : "failed";
@@ -455,7 +487,7 @@ export class CodexRuntime extends EventEmitter {
   _appendActivity(job, entry) {
     if (!Array.isArray(job.activity)) job.activity = [];
     job.activity.push({
-      seq: job.activity.length + 1,
+      seq: (job.activity.at(-1)?.seq ?? 0) + 1,
       ts: nowIso(),
       ...entry
     });
@@ -544,14 +576,14 @@ export class CodexRuntime extends EventEmitter {
     if (this._isLocal(job) || !ACTIVE_STATUSES.has(job.status)) return;
     if (this._hasDriver(job)) {
       throw new Error(
-        `Worker ${job.workerName} (${job.id}) is running in another Anti-Fugato server process ` +
-          `(another Antigravity window or the agy CLI, pid ${job.owner?.pid ?? "unknown"}). ${action} it from there.`
+        `Worker ${job.workerName} (${job.id}) is running in another ${this.host === "codex" ? "Codex Fugato" : "Anti-Fugato"} server process ` +
+          `(another ${providerName(this.host)} window or CLI, pid ${job.owner?.pid ?? "unknown"}). ${action} it from there.`
       );
     }
     this._interruptOrphan(job.id);
     throw new Error(
       `Worker ${job.workerName} (${job.id}) was interrupted: the server process running it has exited. ` +
-        `Use codex_continue to resume its thread.`
+        `Use ${this.toolPrefix}_continue to resume its thread.`
     );
   }
 
@@ -564,6 +596,7 @@ export class CodexRuntime extends EventEmitter {
   _dropLocal(job) {
     if (this.jobs.get(job.id) !== job) return;
     this._retireTurn(job.id, job.turnId);
+    this.external.get(job.id)?.controller.abort();
     this.jobs.delete(job.id);
     this._rejectPendingQuestion(job.id, new Error("Worker turn is no longer available."));
   }
@@ -663,6 +696,11 @@ export class CodexRuntime extends EventEmitter {
     if (!job.turnId && starting && starting.job !== job) return;
     if (turnId && !job.turnId && (method.startsWith("turn/") || method.startsWith("item/"))) job.turnId = turnId;
 
+    if (job.backend && job.backend !== "codex") return;
+    this._applyNotification(job, method, params);
+  }
+
+  _applyNotification(job, method, params) {
     switch (method) {
       case "turn/started": {
         job.updatedAt = nowIso();
@@ -771,7 +809,7 @@ export class CodexRuntime extends EventEmitter {
             const filePath = ch?.path;
             if (!filePath) continue;
             const kind = typeof ch.kind === "string" ? ch.kind : ch.kind?.type || "update";
-            const { added, removed } = countDiffLines(ch.diff);
+            const { added, removed } = Number.isInteger(ch.added) && Number.isInteger(ch.removed) ? ch : countDiffLines(ch.diff);
             const diffSnippet = typeof ch.diff === "string" && ch.diff ? truncateText(ch.diff, 2400) : null;
             const existing = job.touchedFiles.find(f => f.path === filePath);
             if (existing) {
@@ -907,10 +945,14 @@ export class CodexRuntime extends EventEmitter {
     const matches = [...newest.values()].sort((left, right) =>
       Number(belongsTo(right, conversation)) - Number(belongsTo(left, conversation)) || newestFirst(left, right)
     );
+    if (new Set(matches.filter(j => j.threadId === key).map(j => j.backend || "codex")).size > 1) {
+      throw new Error("Multiple providers share this session ID. Use the exact job ID.");
+    }
     return matches.length > 0 ? this._getJob(matches[0].id) : null;
   }
 
-  async listModels() {
+  async listModels(backend = this.defaultBackend, cwd) {
+    if (backend !== "codex") return externalModels(backend, executable(backend, this.bins[backend]), cwd);
     if (this.modelsCache && Date.now() - this.modelsCache.fetchedAt < 60_000) {
       return this.modelsCache.data;
     }
@@ -923,7 +965,7 @@ export class CodexRuntime extends EventEmitter {
       efforts: (m.supportedReasoningEfforts || []).map(e => e.reasoningEffort)
     }));
     const payload = {
-      models,
+      backend, models,
       roles: Object.values(BUILTIN_ROLES)
     };
     this.modelsCache = { fetchedAt: Date.now(), data: payload };
@@ -931,6 +973,8 @@ export class CodexRuntime extends EventEmitter {
   }
 
   async startTask({
+    backend = null,
+    title = null,
     prompt,
     cwd,
     role = null,
@@ -948,7 +992,7 @@ export class CodexRuntime extends EventEmitter {
       throw new Error("`prompt` must be a non-empty string.");
     }
     const resolvedCwd = path.resolve(cwd || process.cwd());
-    if (!fs.existsSync(resolvedCwd)) {
+    if (!fs.existsSync(resolvedCwd) || !fs.statSync(resolvedCwd).isDirectory()) {
       throw new Error(`Working directory does not exist: ${resolvedCwd}`);
     }
 
@@ -968,6 +1012,9 @@ export class CodexRuntime extends EventEmitter {
       if (!member) {
         throw new Error(`Member "${roundtableMember}" is not seated in room ${roundtableRoomId}.`);
       }
+      if (room.status !== "open") throw new Error("Roundtable is closed.");
+      if (backend && backend !== member.backend) throw new Error("Backend conflicts with this Roundtable seat.");
+      backend = member.backend;
       roundtableBinding = { roomId: room.roomId, memberName: member.name };
       if (!effectiveRole) effectiveRole = member.role;
       if (!effectiveEffort) effectiveEffort = member.effort;
@@ -975,9 +1022,11 @@ export class CodexRuntime extends EventEmitter {
       memberInstructions = buildMemberSystemInstructions(room.roomId, member);
     }
 
-    const profile = resolveDispatchProfile({ role: effectiveRole, model, effort: effectiveEffort, sandbox });
+    backend ||= this.defaultBackend;
+    if (backend === this.host) throw new Error(`Use the host's native agent for a ${providerName(backend)} seat.`);
+    const profile = profileFor({ backend, role: effectiveRole, model, effort: effectiveEffort, sandbox });
     return this._startNewJob({
-      name: effectiveName,
+      name: effectiveName, title,
       kind: roundtableBinding ? "roundtable" : kind,
       roundtable: roundtableBinding,
       conversation,
@@ -985,16 +1034,22 @@ export class CodexRuntime extends EventEmitter {
       cwd: resolvedCwd,
       prompt: prompt.trim(),
       enableAskParent,
-      developerInstructions: [WORKER_DEVELOPER_INSTRUCTIONS, memberInstructions, developerInstructions].filter(Boolean).join("\n\n")
+      developerInstructions: [WORKER_DEVELOPER_INSTRUCTIONS.split("\n")
+        .filter(line => enableAskParent || !line.includes("ask_parent")).join("\n")
+        .replace("Antigravity", this.host === "codex" ? "Codex" : "Antigravity"), memberInstructions, developerInstructions].filter(Boolean).join("\n\n")
     });
   }
 
-  async _startNewJob({ name, kind, roundtable = null, conversation, profile, cwd, prompt, enableAskParent, developerInstructions, review }) {
+  async _startNewJob({ name, title, kind, roundtable = null, conversation, profile, cwd, prompt, enableAskParent, developerInstructions, review }) {
     const jobId = `${review ? "rev" : "job"}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
     const workerName = this._allocateName(name);
 
     const job = {
       id: jobId,
+      title: truncateText(title || "", 120) || null,
+      host: this.host,
+      backend: profile.backend,
+      ...(profile.backend !== "codex" ? { instructions: developerInstructions, enableAskParent, modelDefault: profile.modelDefault, effortDefault: profile.effortDefault } : {}),
       workerName,
       owner: this.owner,
       ...turnConversation(conversation),
@@ -1033,10 +1088,15 @@ export class CodexRuntime extends EventEmitter {
       if (!this._canDispatch(job, generation)) return buildReportV2(job);
 
       let config;
-      if (enableAskParent || roundtable) {
+      if (enableAskParent || roundtable || job.backend !== "codex") {
         await this.ensureIpcServer();
         if (!this._canDispatch(job, generation)) return buildReportV2(job);
         config = this._buildParentBridgeConfig(job.id, null, roundtable);
+      }
+      if (job.backend !== "codex") {
+        this._appendActivity(job, { type: "started", summary: `Started ${workerName} (${providerName(job.backend)} · ${job.model}/${job.effort})` });
+        launchExternal(this, job, prompt, config.mcp_servers[PARENT_BRIDGE_SERVER]);
+        return buildReportV2(job);
       }
       const client = await this.ensureClient();
       if (!this._canDispatch(job, generation)) return buildReportV2(job);
@@ -1124,7 +1184,7 @@ export class CodexRuntime extends EventEmitter {
     }
   }
 
-  async continueTask({ jobId, prompt, model = null, effort = null, sandbox = null, conversation = null }) {
+  async continueTask({ jobId, prompt, backend = null, model = null, effort = null, sandbox = null, conversation = null }) {
     if (typeof prompt !== "string" || !prompt.trim()) {
       throw new Error("`prompt` must be a non-empty string.");
     }
@@ -1137,14 +1197,19 @@ export class CodexRuntime extends EventEmitter {
     }
     const busy = j =>
       new Error(
-        `Job ${j.id} (${j.workerName}) is currently "${j.status}". Use codex_steer for running turns or codex_answer for pending questions.`
+        `Job ${j.id} (${j.workerName}) is currently "${j.status}". Use ${this.toolPrefix}_steer for running turns or ${this.toolPrefix}_answer for pending questions.`
       );
     if (ACTIVE_STATUSES.has(found.status)) throw busy(found);
+    const provider = found.backend || "codex";
+    if (backend && backend !== provider) throw new Error("Cannot change backend on a bound session.");
+    if (provider !== "codex" && sandbox && sandbox !== found.sandbox) throw new Error("Start a fresh worker to change its tool profile.");
+    if (found.roundtable && this.forum.loadRoom(found.roundtable.roomId)?.status !== "open") throw new Error("Roundtable is closed.");
+    if (provider !== "codex") profileFor({ backend: provider, model: model || found.model, effort: effort || found.effort, sandbox: found.sandbox });
     const observed = found.turnCount ?? 1;
     const generation = observed + 1;
 
     await this.ensureIpcServer();
-    const client = await this.ensureClient();
+    const client = provider === "codex" ? await this.ensureClient() : null;
 
     // Claim the thread atomically against its current file: another call here, or
     // another process, may have continued it while we were starting the client.
@@ -1155,7 +1220,10 @@ export class CodexRuntime extends EventEmitter {
         if ((fresh.turnCount ?? 1) !== observed) {
           throw new Error(`Worker ${fresh.workerName} (${fresh.id}) ran another turn meanwhile; check its report, then resend.`);
         }
-        if (fresh.owner?.instanceId !== this.instanceId) this.loadedThreads.delete(fresh.threadId);
+        if ((fresh.backend || "codex") !== provider || fresh.threadId !== found.threadId) {
+          throw new Error("Worker binding changed. Inspect its current job before continuing.");
+        }
+        if (provider === "codex" && fresh.owner?.instanceId !== this.instanceId) this.loadedThreads.delete(fresh.threadId);
         this._retireTurn(fresh.id, fresh.turnId);
         if (conversation) Object.assign(fresh, turnConversation(conversation, fresh.conversationRoots));
         if (fresh._lastTotalUsage) fresh._usageBaseline = { ...fresh._lastTotalUsage };
@@ -1163,6 +1231,14 @@ export class CodexRuntime extends EventEmitter {
         fresh.model = model?.trim() || fresh.model;
         fresh.effort = effort?.trim() || fresh.effort;
         fresh.sandbox = sandbox || fresh.sandbox || "workspace-write";
+        if (provider !== "codex") {
+          fresh.status = "queued";
+          if (model) fresh.modelDefault = false;
+          if (effort) fresh.effortDefault = false;
+          fresh.actualModel = null;
+          fresh.usage = null;
+          fresh.deniedActions = [];
+        }
         fresh.turnCount = generation;
         fresh.turnId = null;
         fresh.error = null;
@@ -1179,7 +1255,7 @@ export class CodexRuntime extends EventEmitter {
         this.jobs.set(job.id, job);
       });
       if (!job) throw new Error(`Worker/job not found: ${jobId}`);
-      this.threadToJob.set(job.threadId, job.id);
+      if (client) this.threadToJob.set(job.threadId, job.id);
       this._appendActivity(job, {
         type: "continued",
         turnNumber: job.turnCount,
@@ -1189,6 +1265,11 @@ export class CodexRuntime extends EventEmitter {
       this._persistAndNotify(job, "started", generation);
       if (!this._canDispatch(job, generation)) return buildReportV2(job);
 
+      if (provider !== "codex") {
+        const config = this._buildParentBridgeConfig(job.id, null, job.roundtable);
+        launchExternal(this, job, prompt.trim(), config.mcp_servers[PARENT_BRIDGE_SERVER]);
+        return buildReportV2(job);
+      }
       if (!this.loadedThreads.has(job.threadId)) {
         const config = this._buildParentBridgeConfig(job.id, job.threadId, job.roundtable || null);
         await client.request("thread/resume", {
@@ -1283,16 +1364,23 @@ export class CodexRuntime extends EventEmitter {
     this._assertDrivable(job, "Steer");
     if (job.status === "needs_answer") {
       throw new Error(
-        `Worker ${job.workerName} is waiting on question ${job.pendingQuestion?.id}. Answer it with codex_answer first.`
+        `Worker ${job.workerName} is waiting on question ${job.pendingQuestion?.id}. Answer it with ${this.toolPrefix}_answer first.`
       );
     }
     if (job.status !== "running" || !job.threadId || !job.turnId) {
       throw new Error(
-        `Worker ${job.workerName} is not in an active steerable turn (status: ${job.status}). Use codex_continue to start a new turn.`
+        `Worker ${job.workerName} is not in an active steerable turn (status: ${job.status}). Use ${this.toolPrefix}_continue to start a new turn.`
       );
     }
 
     const generation = job.turnCount;
+    if (job.backend && job.backend !== "codex") {
+      const driver = this.external.get(job.id);
+      if (!driver || !this._canDispatch(job, generation)) throw new Error("Worker is no longer steerable.");
+      const id = driver.steer(message.trim());
+      return { ok: true, jobId: job.id, worker: job.workerName, threadId: job.threadId,
+        turnId: job.turnId, status: job.status, delivery: "queued", id };
+    }
     const client = await this.ensureClient();
     if (!this._canDispatch(job, generation)) throw new Error(`Worker ${job.id} is no longer steerable.`);
     await client.request("turn/steer", {
@@ -1340,6 +1428,10 @@ export class CodexRuntime extends EventEmitter {
       );
     }
 
+    if (job.pendingQuestion.kind === "action-approval" &&
+        (!questionId || !parseActionApprovalAnswer(answer, job.pendingQuestion.options).valid)) {
+      throw new Error("Use the exact questionId and a displayed approval choice, or Deny: <guidance>.");
+    }
     const resolver = this.pendingQuestionResolvers.get(job.id);
     if (!resolver) {
       throw new Error(`Pending question "${job.pendingQuestion.id}" no longer has an active waiting bridge.`);
@@ -1381,6 +1473,7 @@ export class CodexRuntime extends EventEmitter {
   }
 
   async startReview({
+    backend = this.defaultBackend,
     cwd,
     mode = "adversarial",
     scope = "auto",
@@ -1395,7 +1488,10 @@ export class CodexRuntime extends EventEmitter {
     const resolvedCwd = path.resolve(cwd || process.cwd());
     const targetInfo = resolveReviewTarget(resolvedCwd, { scope, base, commit });
 
-    const profile = resolveDispatchProfile({
+    if (backend === this.host || backend === "antigravity") throw new Error("Read-only reviews require an external Claude or Codex worker.");
+    if (mode === "native" && backend !== "codex") throw new Error("Native review requires Codex. Use adversarial mode for Claude.");
+    const profile = profileFor({
+      backend,
       role: mode === "adversarial" ? "verify" : "review",
       model,
       effort,
@@ -1405,7 +1501,7 @@ export class CodexRuntime extends EventEmitter {
     if (mode === "adversarial" || (focus && focus.trim())) {
       const prompt = buildAdversarialReviewPrompt(targetInfo, focus);
       return this.startTask({
-        prompt,
+        backend, prompt,
         conversation,
         cwd: targetInfo.repoRoot,
         role: null,
@@ -1472,7 +1568,12 @@ export class CodexRuntime extends EventEmitter {
     this._rejectPendingQuestion(job.id, new Error("Job cancelled by parent."));
     job.pendingQuestion = null;
 
-    const interruptSent = this.client && !this.client.closed && job.threadId && job.turnId
+    const driver = this.external.get(job.id);
+    if (driver) {
+      driver.controller.abort();
+      await driver.done;
+    }
+    const interruptSent = driver ? true : (!job.backend || job.backend === "codex") && this.client && !this.client.closed && job.threadId && job.turnId
       ? await this._interruptTurn(job, this.client, job.turnId)
       : false;
 
@@ -1583,6 +1684,7 @@ export class CodexRuntime extends EventEmitter {
     for (const jobId of [...this.pendingQuestionResolvers.keys()]) {
       this._rejectPendingQuestion(jobId, new Error("Server shutting down."));
     }
+    await Promise.allSettled([...this.external.keys()].map(jobId => this.cancelJob({ jobId })));
     if (this.client) {
       await this.client.close();
       this.client = null;

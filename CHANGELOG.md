@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Run Claude Code through a restricted print stream. Continue exact sessions, answer questions, review permission requests and track steering receipts.
+- Add Claude to native relays, reviews, role routing, Live, mixed roundtables and the shared Herdr Link job format.
+- Add Ultra, per-conversation workflow preferences, independently reviewed candidate selection and run outcomes.
+
 ## 0.3.3
 
 A visual pass over Codex Live.

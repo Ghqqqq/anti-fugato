@@ -1,4 +1,4 @@
-// Run journal: goals, acceptance criteria and verdicts recorded with codex_journal.
+// Run journal: goals, acceptance criteria and verdicts recorded in the journal.
 import { relativeAge } from "./format";
 import type { JournalEntry, LiveJob } from "./types";
 import { Empty, Icon, Markdown } from "./ui";
@@ -45,7 +45,7 @@ export function Journal({ entries, jobs, now, onBack, onOpenWorker }: { entries:
       <div class="detail-scroll">
         {entries.length === 0 ? (
           <Empty title="Nothing recorded yet">
-            <p>The agent writes here with codex_journal when it sets a goal, fixes acceptance criteria or accepts a worker's result.</p>
+            <p>The agent writes here in the journal when it sets a goal, fixes acceptance criteria or accepts a worker's result.</p>
           </Empty>
         ) : (
           [...groups.entries()].map(([label, list]) => (

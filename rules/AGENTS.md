@@ -1,23 +1,19 @@
-# Anti-Fugato · Codex Orchestration Rules
+# Anti-Fugato
 
-You have access to **OpenAI Codex** workers through the `anti-fugato` plugin (MCP server tools + `codex-worker` subagent + Codex Live side pane).
+Antigravity chairs the work. Native Gemini agents, Codex app-server workers and Claude Code print workers can share one goal and one Roundtable.
 
-## How to Dispatch Codex Naturally (Native-Subagent Ergonomics)
+## Dispatch
 
-- **Parallel work, isolated workspaces, or multi-turn collaboration**:
-  Dispatch `invoke_subagent(TypeName: "codex-worker", Role: "<short role>", Prompt: "CODEX: ...\n<CODEX_BRIEF>\n...\n</CODEX_BRIEF>", Model: "flash", Workspace: "share" | "branch" | "inherit")`.
-  - Pass an optional first line `CODEX: --role <role> --sandbox <mode> --model <id> --effort <level>` to steer Codex dispatch settings.
-  - Communicate with a running or idle `codex-worker` via `send_message` (answer `ask_parent` questions, steer mid-turn, or send rework follow-ups on the exact same Codex thread).
-  - Use `Workspace: "share"` or `"branch"` whenever multiple Codex workers edit code concurrently so they never overwrite each other's changes.
-- **Quick single-shot calls, live steering, reviews, roundtable forums, or opening the live monitor**:
-  Call the `anti-fugato` MCP tools directly (`codex_start`, `codex_wait`, `codex_continue`, `codex_steer`, `codex_answer`, `codex_review`, `codex_status`, `codex_cancel`, `codex_models`, `codex_journal`, `forum_start`, `forum_read`, `forum_post`, `forum_close`, `codex_open_live`).
-  - Call `codex_open_live` when starting multi-worker, roundtable, or long-running Codex tasks if the user wants real-time visibility in the side pane.
+- Use `codex_start` on the `anti-fugato_codex` server with `backend="codex"` (default) or `backend="claude"`. Pass a short public `title`, a complete private `prompt`, an absolute `cwd`, and a role. Keep ownership and acceptance criteria explicit. Use `codex_models` with the same backend to check options.
+- For native workspace isolation use `invoke_subagent` with `TypeName: "codex-worker"` or `TypeName: "claude-worker"`. Give concurrent writers separate branch workspaces when scopes overlap. Send a `CODEX:` or `CLAUDE:` header followed by the complete brief. The relay must pass through the worker's actual results.
+- Use `scan`, `investigate`, `review`, `architect`, `verify` and `judge` for inspection. Claude read-only omits shell and writes. Its workspace-write tool profile adds confined edit and write tools and permission-mediated Bash. Treat these as CLI policies, never an OS sandbox.
+- Use `codex-pair`, `codex-duel`, `codex-ultra` or `codex-roundtable` as requested. `codex_mode` saves an explicit session preference. Use `codex-review` for a read-only diff. Keep the exact worker backend and thread through follow-ups.
+- Start `codex_journal` with a public short goal title, numbered criteria in the body, a criteria count and mode. Link verdicts to job IDs. Herdr shows the public title, activity, current question and latest verdict.
 
-## Evidence Over Claims (Non-Negotiable Acceptance Rule)
+## In flight
 
-- Codex reports separate **Observed Evidence** (`evidence.commandsRan` and `evidence.touchedFiles`, captured directly from Codex `app-server` events) from **Codex Report** (what the model claims).
-- **Never trust a model claim without evidence.** Before accepting any Codex code change:
-  1. Check `evidence.commandsRan` (actual commands and exit codes — zero commands means nothing was verified).
-  2. Inspect the actual diff / `evidence.touchedFiles` yourself.
-  3. Rerun critical tests or checks yourself if high-risk or if evidence is incomplete.
-- Use `sandbox: "read-only"` (or roles `scan`, `investigate`, `review`, `verify`, `architect`, `judge`) for all read-only analysis and reviews.
+`codex_wait` returns on completion or a question. Answer `needs_answer` through `codex_answer` with the exact job and question ID. For action approvals, inspect the operation and constraints before choosing a displayed option. Denials can include guidance. Use `codex_steer` mid-turn, `codex_continue` after a terminal report and `codex_cancel` to stop. Check steering delivery. Use `codex_open_live` for an interactive view or `codex_status` for a structured report.
+
+## Acceptance
+
+Read `evidence.commandsRan`, `evidence.touchedFiles` and the actual diff. Separate claims and observed results. Missing exit codes remain unknown. Independently rerun decisive checks, return failed criteria to the original owner, and record the verdict. Only the chair accepts. Require another member's finding on a Roundtable candidate before choosing it.

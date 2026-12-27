@@ -654,6 +654,7 @@ button.row[aria-current="true"]:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.row-tag.provider { flex: none; }
 .row-tag.scope-tag {
   flex: none;
   padding: 0 6px;
@@ -1417,6 +1418,7 @@ button.tl-line:not(:disabled):hover {
   color: var(--text-3);
 }
 .question-text {
+  white-space: pre-wrap;
   margin: 8px 0 0;
   font-size: 13.5px;
   font-weight: 500;

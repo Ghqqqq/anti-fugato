@@ -1,4 +1,4 @@
-// Codex Live: the Anti-Fugato side pane for Antigravity.
+// Fugato Live: the Anti-Fugato side pane for Antigravity.
 import { render } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { app, applyHostContext, callAction, openFile, pollState, reportHostContext } from "./bridge";
@@ -226,14 +226,14 @@ function Root() {
   const openFileAction = (cwd: string | null | undefined, path: string) => {
     void openFile(cwd, path).then(result => {
       if (result === "not-a-path") notify(`“${path}” isn't a file path.`, "error");
-      if (result === "failed") notify("Antigravity couldn't open that file.", "error");
+      if (result === "failed") notify("The host couldn't open that file.", "error");
     });
   };
 
   const workerActions: WorkerActions = {
     answer: (job, questionId, answer) =>
       run("Sending answer…", `${job.workerName} resumed with your answer`, () => callAction("app_answer_question", { jobId: job.id, questionId, answer })),
-    steer: (job, message) => run("Steering…", `Steer sent to ${job.workerName}`, () => callAction("app_steer_worker", { jobId: job.id, message })),
+    steer: (job, message) => run("Steering…", `${job.backend === "claude" || job.backend === "antigravity" ? "Steering queued for" : "Steer sent to"} ${job.workerName}`, () => callAction("app_steer_worker", { jobId: job.id, message })),
     followUp: (job, prompt) => run("Sending follow-up…", `${job.workerName} is working on your follow-up`, () => callAction("app_continue_worker", { jobId: job.id, prompt })),
     stop: job => run("Stopping…", `${job.workerName} stopped`, () => callAction("app_cancel_worker", { jobId: job.id })),
     openFile: openFileAction,
@@ -287,7 +287,7 @@ function Root() {
     <div class="app" ref={rootRef} data-layout={wide ? "wide" : "narrow"} data-view={showDetail ? "detail" : "list"}>
       <header class="topbar">
         <div class="brand">
-          <span class="brand-name">Codex Live</span>
+          <span class="brand-name">Fugato Live</span>
           <span class="brand-sub" data-state={waiting ? "waiting" : isBusyState(view) ? "live" : "idle"}>
             {conn === "connecting" ? "Connecting…" : <Summary live={view} elsewhere={scope?.mode === "conversation" ? scope.elsewhereWaiting : 0} />}
           </span>
@@ -315,7 +315,7 @@ function Root() {
         </div>
       ) : conn === "failed" ? (
         <div class="banner" role="status">
-          Couldn't connect to Antigravity. Close and reopen Codex Live.
+          Couldn't connect to the host. Close and reopen Fugato Live.
         </div>
       ) : null}
 

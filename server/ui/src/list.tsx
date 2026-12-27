@@ -1,7 +1,7 @@
 // Overview: every worker and roundtable, ordered by what needs attention.
 import { Fragment } from "preact";
 import { useState } from "preact/hooks";
-import { compactNumber, elapsed, jobHeadline, jobSortKey, plural, relativeAge, roomHeadline, seatName, statusLabel } from "./format";
+import { providerLabel, compactNumber, elapsed, jobHeadline, jobSortKey, plural, relativeAge, roomHeadline, seatName, statusLabel } from "./format";
 import type { LiveScope, ScopeMode } from "./scope";
 import type { LiveJob, LiveRoom, LiveState, Selection } from "./types";
 import { Empty, RoomSeal, Seal } from "./ui";
@@ -54,6 +54,7 @@ function JobRow({ job, selected, other, now, onPick }: { job: LiveJob; selected:
         <span class="row-title">
           <span class="row-name">{job.workerName}</span>
           <span class="sr-only">, {statusLabel(job.status)}</span>
+          <span class="row-tag provider" title={job.model || undefined}>{providerLabel(job.backend)}</span>
           {tag ? <span class="row-tag">{seat ? `${seat} seat` : tag}</span> : null}
           {other ? <span class="row-tag scope-tag">other chat</span> : null}
           <span class="row-aside">{aside}</span>
@@ -140,7 +141,7 @@ export function Overview({ scope, onScope, selection, now, onSelect }: OverviewP
   if (scope.counts.all === 0) {
     return (
       <Empty
-        title="No Codex workers yet"
+        title="No workers yet"
         art={
           <div class="empty-seals" aria-hidden="true">
             <span class="seal" data-tone="queued" />
@@ -149,11 +150,11 @@ export function Overview({ scope, onScope, selection, now, onSelect }: OverviewP
           </div>
         }
       >
-        <p>Ask the agent to start a Codex worker, run a review, or open a roundtable. Everything they do shows up here as it happens.</p>
+        <p>Ask the agent to start a worker, run a review, or open a roundtable. Everything they do shows up here as it happens.</p>
         <ul class="hints">
-          <li>“Have Codex review my uncommitted changes”</li>
-          <li>“Pair with Codex to fix the failing tests”</li>
-          <li>“Start a roundtable with Codex and Gemini seats on this design”</li>
+          <li>“Have Claude review my uncommitted changes”</li>
+          <li>“Pair with Claude to fix the failing tests”</li>
+          <li>“Start a roundtable with Claude, Codex and Gemini on this design”</li>
         </ul>
       </Empty>
     );

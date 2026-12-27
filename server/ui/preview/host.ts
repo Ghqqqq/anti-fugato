@@ -1,4 +1,4 @@
-// Minimal MCP Apps host for previewing Codex Live without Antigravity.
+// Minimal MCP Apps host for previewing Fugato Live without Antigravity.
 // Query string: ?state=<fixture>&theme=dark|light
 //   state  one of the keys in fixtures.ts (default: workers)
 //   theme  host theme sent in hostContext (default: dark)
@@ -15,7 +15,7 @@ const fixture = FIXTURES[stateKey] || FIXTURES.workers;
 document.documentElement.dataset.theme = theme;
 
 const frame = document.createElement("iframe");
-frame.title = "Codex Live";
+frame.title = "Fugato Live";
 document.getElementById("pane")!.appendChild(frame);
 
 const calls: string[] = [];
@@ -47,7 +47,7 @@ bridge.onopenlink = async () => ({});
 bridge.oninitialized = () => {
   document.documentElement.dataset.ready = "true";
   // Antigravity delivers the codex_open_live result (with any focus) after init.
-  void bridge.sendToolResult({ content: [{ type: "text", text: "Codex Live opened" }], structuredContent: fixture });
+  void bridge.sendToolResult({ content: [{ type: "text", text: "Fugato Live opened" }], structuredContent: fixture });
 };
 
 // Listen before the view loads: the app sends ui/initialize while it parses,

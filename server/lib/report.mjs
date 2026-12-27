@@ -78,21 +78,29 @@ export function buildReportV2(job, { includeDetails = false } = {}) {
     next = `Inspect error and commandsRan before retrying or continuing.`;
   }
 
+  if (job.host === "codex") next = next?.replaceAll("codex_", "fugato_");
   const elapsedMs = job.startedAt
     ? Math.max(0, (job.completedAt ? Date.parse(job.completedAt) : Date.now()) - Date.parse(job.startedAt))
     : 0;
 
   return {
     schemaVersion: 2,
+    backend: job.backend || "codex",
+    host: job.host || "antigravity",
+    title: job.title ?? null,
+    unconfirmedSteers: (job.steers || []).filter(s => s.delivery === "unconfirmed").map(s => s.id),
+    deniedActions: job.deniedActions || [],
     status: job.status,
     worker: job.workerName,
     jobId: job.id,
     threadId: job.threadId ?? null,
     turnId: job.turnId ?? null,
     turnCount: job.turnCount ?? 1,
+    profileDescription: job.backend === "claude" ? "Restricted CLI tools, not an OS sandbox" :
+      job.backend === "antigravity" ? "Antigravity native permissions" : "Codex sandbox",
     kind: job.kind ?? "task",
     role: job.role ?? null,
-    model: job.model ?? null,
+    model: job.actualModel || job.model || null,
     effort: job.effort ?? null,
     sandbox: job.sandbox ?? null,
     cwd: job.cwd ?? null,
@@ -101,7 +109,7 @@ export function buildReportV2(job, { includeDetails = false } = {}) {
     error: job.error ? stripTerminalControl(job.error) : null,
     pendingQuestion,
     evidence: {
-      note: "Observed directly from Codex app-server execution events (independent of model claims).",
+      note: "Observed from worker execution events, independent of model claims.",
       commandsRan,
       touchedFiles
     },
@@ -125,8 +133,9 @@ export function formatReportText(report) {
   const headerBits = [
     `**${report.worker}** (\`${report.jobId}\`)`,
     `status: \`${report.status}\``,
+    report.backend === "antigravity" ? "Gemini" : report.backend === "claude" ? "Claude" : "Codex",
     report.model ? `model: \`${report.model}\` (${report.effort ?? "default"})` : null,
-    report.sandbox ? `sandbox: \`${report.sandbox}\`` : null,
+    report.sandbox ? `${report.backend === "claude" ? "tool profile" : "sandbox"}: \`${report.sandbox}\`` : null,
     `elapsed: ${(report.elapsedMs / 1000).toFixed(1)}s`
   ].filter(Boolean);
   lines.push(headerBits.join(" · "));
@@ -158,7 +167,7 @@ export function formatReportText(report) {
 
   if (report.summary) {
     lines.push("");
-    lines.push("### Codex Report (Model Statement)");
+    lines.push("### Worker Report (Model Statement)");
     lines.push(report.summary);
   }
 
@@ -207,6 +216,8 @@ export function formatReportText(report) {
     }
   }
 
+  if (report.unconfirmedSteers?.length) lines.push("Steering delivery unconfirmed. Inspect steers before resending.");
+  if (report.deniedActions?.length) lines.push(`Denied actions: ${report.deniedActions.length}. See deniedActions for guidance.`);
   if (report.next) {
     lines.push("");
     lines.push(`**Next:** ${report.next}`);

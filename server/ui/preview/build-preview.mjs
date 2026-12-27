@@ -34,7 +34,8 @@ const html = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Codex Live preview</title>
+<title>Fugato Live preview</title>
+<link rel="icon" href="data:,">
 <style>
   html,body{margin:0;height:100%}
   :root[data-theme="dark"] body{background:#111}

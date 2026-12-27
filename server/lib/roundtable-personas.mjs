@@ -106,7 +106,7 @@ export function resolveRoster({ intensity = "standard", roles = null } = {}) {
 export function buildMemberSystemInstructions(roomId, member) {
   const persona = PERSONAS[member.persona] || null;
   return [
-    `You are participating in Anti-Fugato Roundtable \`${roomId}\` as seat **${member.name}**${persona ? ` (${persona.title} / ${persona.label})` : ""}.`,
+    `You are participating in Fugato Roundtable \`${roomId}\` as seat **${member.name}**${persona ? ` (${persona.title} / ${persona.label})` : ""}.`,
     persona ? `Disposition: ${persona.card}` : "",
     BASELINE_NORMS,
     FORUM_NORMS,

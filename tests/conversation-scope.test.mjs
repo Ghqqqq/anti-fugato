@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,7 +15,6 @@ import { atomicWriteJson, safeReadJson, StateStore } from "../server/lib/state-s
 
 const SERVER_SCRIPT = fileURLToPath(new URL("../server/index.mjs", import.meta.url));
 const FAKE_CODEX = fileURLToPath(new URL("./fake-codex-app-server.mjs", import.meta.url));
-const REPO = fileURLToPath(new URL("../", import.meta.url));
 const alpha = { id: "alpha", rootId: "alpha" };
 const beta = { id: "beta", rootId: "beta" };
 
@@ -219,10 +219,16 @@ test("legacy job files and summaries remain available globally and can be contin
   assertOwnership(store, jobId, alpha, ["alpha"]);
 });
 
-test("native and adversarial reviews both record the review caller", { skip: !fs.existsSync(path.join(REPO, ".git")) }, async t => {
-  const { call, store } = await openServer(t);
+test("native and adversarial reviews both record the review caller", async t => {
+  const { call, store, dataDir } = await openServer(t);
+  const repo = path.join(dataDir,"review-fixture");
+  fs.mkdirSync(repo);
+  const git = (...args) => execFileSync("git", args, {cwd:repo});
+  git("init","-q");
+  git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false",
+    "-c","core.hooksPath=/dev/null","commit","--allow-empty","-qm","baseline");
   for (const mode of ["native", "adversarial"]) {
-    const { data } = await call("codex_review", { cwd: REPO, mode, scope: "commit", commit: "HEAD", waitSec: 10 }, meta("alpha"));
+    const { data } = await call("codex_review", { cwd: repo, mode, scope: "commit", commit: "HEAD", waitSec: 10 }, meta("alpha"));
     assert.equal(data.status, "completed");
     assertOwnership(store, data.jobId, alpha, ["alpha"]);
   }

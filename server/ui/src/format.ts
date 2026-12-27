@@ -47,6 +47,10 @@ export function isActive(job: LiveJob): boolean {
   return job.status === "running" || job.status === "queued" || job.status === "needs_answer";
 }
 
+export function providerLabel(backend?: string): string {
+  return backend === "claude" ? "Claude" : backend === "antigravity" ? "Gemini" : "Codex";
+}
+
 export function shortModel(model?: string | null): string {
   if (!model) return "";
   return model.replace(/^gpt-[\d.]+-/, "").replace(/^gemini-[\d.]+-/, "");
@@ -216,7 +220,7 @@ export function jobHeadline(job: LiveJob): { text: string; mono: boolean } {
   if (job.status === "failed" && job.error) return { text: job.error, mono: false };
   const activity = job.activity || [];
   if (job.status === "running" || job.status === "queued") {
-    const done = new Set(activity.filter(a => a.type === "command" && a.itemId).map(a => a.itemId));
+    const done = new Set(activity.filter(a => (a.type === "command" || a.type === "denied") && a.itemId).map(a => a.itemId));
     for (let i = activity.length - 1; i >= 0; i--) {
       const a = activity[i];
       if (a.type === "command_start" && !(a.itemId && done.has(a.itemId))) {
@@ -226,10 +230,10 @@ export function jobHeadline(job: LiveJob): { text: string; mono: boolean } {
       if (a.type === "command") return { text: displayCommand(a.command || a.summary, job.cwd), mono: true };
       if (a.type === "file_change") return { text: `Edited ${relPath(a.path || "", job.cwd)}`, mono: false };
     }
-    return { text: firstLine(job.prompt) || "Starting…", mono: false };
+    return { text: firstLine(job.title || job.prompt) || "Starting…", mono: false };
   }
   if (job.summary) return { text: firstLine(job.summary), mono: false };
-  return { text: firstLine(job.prompt), mono: false };
+  return { text: firstLine(job.title || job.prompt), mono: false };
 }
 
 export function roomHeadline(room: LiveRoom): { label: string; text: string } {

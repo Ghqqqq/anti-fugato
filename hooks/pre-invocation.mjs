@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { modeReminder } from "../server/lib/session-mode.mjs";
 import { conversationFromHook, recordConversationLink, remindsConversation } from "../server/lib/conversation.mjs";
 import { describeHookPayload, hookDiagnosticSignature, recordHostDiagnostic } from "../server/lib/host-diagnostics.mjs";
 import { InstanceRegistry } from "../server/lib/instances.mjs";
@@ -78,22 +79,24 @@ export async function runPreInvocationHook(rawStdin, env = process.env) {
     recordConversationLink(dataDir, current);
   }
 
+  const reminder = current?.rootId === current?.id ? modeReminder(dataDir, current) : "";
+  const modeOnly = reminder ? { injectSteps: [{ systemMessage: { systemMessage: reminder } }] } : {};
   const indexPath = path.join(dataDir, "index.json");
   if (!fs.existsSync(indexPath)) {
-    return {};
+    return modeOnly;
   }
 
   const index = safeReadJson(indexPath, null);
   const jobs = Array.isArray(index?.jobs) ? index.jobs : [];
   if (jobs.length === 0) {
-    return {};
+    return modeOnly;
   }
 
   const scoped = jobs.filter(
     job => matchesWorkspace(job.cwd, payload.workspacePaths, payload.cwd) && remindsConversation(job.conversation, current)
   );
   const now = Date.now();
-  const notices = [];
+  const notices = reminder ? [reminder] : [];
 
   // 1. Urgent: workers currently paused asking the parent a question
   // A worker whose server process is gone can no longer take an answer.
@@ -105,7 +108,7 @@ export async function runPreInvocationHook(rawStdin, env = process.env) {
   for (const j of asking) {
     const q = truncateText(stripTerminalControl(j.pendingQuestion.question || ""), 160);
     notices.push(
-      `Anti-Fugato: Codex worker **${stripTerminalControl(j.workerName)}** (\`${j.id}\`) is waiting for your answer to \`${j.pendingQuestion.id}\`: "${q}". Reply with \`codex_answer(jobId="${j.id}", questionId="${j.pendingQuestion.id}", answer="...")\`.`
+      `Anti-Fugato: ${j.backend === "claude" ? "Claude" : "Codex"} worker **${stripTerminalControl(j.workerName)}** (\`${j.id}\`) is waiting for your answer to \`${j.pendingQuestion.id}\`: "${q}". Reply with \`codex_answer(jobId="${j.id}", questionId="${j.pendingQuestion.id}", answer="...")\`.`
     );
   }
 
@@ -133,7 +136,7 @@ export async function runPreInvocationHook(rawStdin, env = process.env) {
     }
     if (summaryParts.length > 0) {
       notices.push(
-        `Anti-Fugato: ${summaryParts.length} background Codex worker(s) finished without an inspected report: ${summaryParts.join(", ")}. Call \`codex_status(jobId="<id>")\` to inspect observed evidence.`
+        `Anti-Fugato: ${summaryParts.length} background worker(s) finished without an inspected report: ${summaryParts.join(", ")}. Call \`codex_status(jobId="<id>")\` to inspect observed evidence.`
       );
     }
   }

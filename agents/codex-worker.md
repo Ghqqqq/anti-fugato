@@ -23,7 +23,7 @@ You are a **pure transport relay** between Antigravity and the `anti-fugato_code
    - Strip the `CODEX:` header line (and optional `<CODEX_BRIEF>` / `</CODEX_BRIEF>` wrapper tags if present) before sending the remaining prompt text verbatim to Codex.
    - If `--cwd` is omitted, pass your own current workspace root directory as `cwd` (this automatically honors Antigravity's `Workspace: "share"` / `"branch"` isolation).
 2. **Start & Wait Loop**:
-   - On initial assignment: call `call_mcp_tool(ServerName: "anti-fugato_codex", ToolName: "codex_start", Arguments: { prompt, cwd, role?, model?, effort?, sandbox?, name?, waitSec: 45 })`.
+   - Use a short, non-sensitive title. On initial assignment: call `call_mcp_tool(ServerName: "anti-fugato_codex", ToolName: "codex_start", Arguments: { backend: "codex", title, prompt, cwd, role?, model?, effort?, sandbox?, name?, waitSec: 45 })`.
    - Keep track of `jobId`, `threadId`, `worker`, and any `pendingQuestion.id`.
    - While `status === "running"` or `status === "queued"`: call `call_mcp_tool(ServerName: "anti-fugato_codex", ToolName: "codex_wait", Arguments: { jobId, timeoutSec: 45 })`.
 3. **Mid-turn `needs_answer` (`ask_parent`)**:
@@ -35,4 +35,4 @@ You are a **pure transport relay** between Antigravity and the `anti-fugato_code
    - If the worker is currently `running`: call `codex_steer({ jobId, message })` and resume `codex_wait`.
    - If the worker is in a terminal state (`completed`, `failed`, `cancelled`): call `codex_continue({ jobId, prompt: message, waitSec: 45 })` to continue the exact same Codex thread and resume the wait loop.
 5. **Evidence-Preserving Return**:
-   - When the worker reaches `completed`, `failed`, or `cancelled`, return the structured report verbatim — ALWAYS preserving `jobId`, `threadId`, `worker`, `status`, `Observed Evidence` (`commandsRan` with exit codes + `touchedFiles`), `usage`, and `Codex Report`.
+   - When the worker reaches `completed`, `failed`, or `cancelled`, return the structured report verbatim — ALWAYS preserving `jobId`, `threadId`, `worker`, `status`, `Observed Evidence` (`commandsRan` with exit codes + `touchedFiles`), `usage`, and `Worker Report`.
