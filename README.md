@@ -40,9 +40,6 @@ Every assistant is an animal, in the terminal, in the side pane and on the phone
 </tr>
 </table>
 
-> It is early (0.x): the tools are stable enough for daily use, but expect changes
-> between minor versions.
-
 ## Why
 
 - **Evidence over claims.** Every report separates what the runtime *observed*
