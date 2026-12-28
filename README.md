@@ -1,16 +1,47 @@
-# Anti-Fugato
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/anti-fugato-banner-dark.svg">
+  <img src="docs/assets/anti-fugato-banner-light.svg" alt="Anti-Fugato, for Antigravity: an owl, a sheep, a dog and another sheep step one after another onto the rails of a pasture fence, like the voices of a fugue onto a stave" width="100%">
+</picture>
 
-**Run Codex and Claude Code workers from Antigravity alongside native Gemini agents.**
+**Run Codex and Claude Code workers from Antigravity, beside its own Gemini agents.**
+Antigravity writes the brief and keeps the criteria. The workers investigate, edit
+and test on their own sessions, ask when something is unclear, and come back with
+a report that keeps what was observed apart from what is claimed.
 
-Use `backend="claude"` on `codex_start`, `codex_review` or `codex_models`. Omitting the backend keeps the Codex route. Claude sessions run through `claude -p` with explicit session IDs and a private parent bridge. The new `claude-worker` relay supports the same native workspace workflow as `codex-worker`. Both use Fugato Live, the run journal and [Herdr Link's read-only crew view](docs/herdr.md).
+<a href="#the-family">The family</a> &nbsp;·&nbsp; <a href="#install">Install</a> &nbsp;·&nbsp; <a href="#quick-start">Quick start</a> &nbsp;·&nbsp; <a href="#fugato-live">Fugato Live</a> &nbsp;·&nbsp; <a href="#workflows">Workflows</a> &nbsp;·&nbsp; <a href="#tools">Tools</a> &nbsp;·&nbsp; <a href="CHANGELOG.md">Changelog</a>
 
-![Three model families in the Fugato Live preview](docs/assets/triad.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/fugato-live-split-dark.png">
+  <img src="docs/assets/fugato-live-split-light.png" alt="Fugato Live: a dog named Hopper sits with an exclamation mark because Claude asks for permission to run a test, while a sheep and an owl keep working. The question is open on the right with the answers Allow once and Deny" width="100%">
+</picture>
 
-<a href="#install">Install</a> · <a href="#quick-start">Quick start</a> · <a href="#fugato-live">Fugato Live</a> · <a href="#workflows">Workflows</a> · <a href="#tools">Tools</a> · <a href="#development">Development</a> · <a href="CHANGELOG.md">Changelog</a>
+<p align="center"><sub>Fugato Live in its preview, with example data. Claude asks for permission, Codex and Gemini go on.</sub></p>
 
-> Anti-Fugato is the Antigravity counterpart of [Fugato](https://github.com/Ghqqqq/fugato),
-> which brings Codex and Gemini workers into Claude Code. It is early (0.x): the tool
-> surface is stable enough to use daily, but expect changes between minor versions.
+## The family
+
+Every assistant is an animal, in the terminal, in the side pane and on the phone: the dog is Claude, the sheep Codex, the owl Gemini. It walks while it works, sits and looks at you when it needs an answer, and lies down when it is done.
+
+<table>
+<tr>
+<td width="76" align="center"><img src="docs/assets/pasture/claude.svg" width="48" alt="A dog"></td>
+<td><b><a href="https://github.com/Ghqqqq/fugato">Fugato</a></b><br>Claude Code leads. It sends out Codex and Gemini workers.</td>
+</tr>
+<tr>
+<td width="76" align="center"><img src="docs/assets/pasture/agy.svg" width="48" alt="An owl"></td>
+<td><b>Anti-Fugato</b> (this repository)<br>Antigravity leads. It sends out Codex and Claude workers.</td>
+</tr>
+<tr>
+<td width="76" align="center"><img src="docs/assets/pasture/codex.svg" width="48" alt="A sheep"></td>
+<td><b><a href="https://github.com/Ghqqqq/codex-fugato">Codex Fugato</a></b><br>Codex leads. It sends out Claude and Gemini workers.</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/assets/pasture/claude.svg" width="22" alt=""><img src="docs/assets/pasture/codex.svg" width="22" alt=""><img src="docs/assets/pasture/agy.svg" width="22" alt=""></td>
+<td><b><a href="https://github.com/Ghqqqq/herdr-link">Herdr Link</a></b><br>All of them in one terminal and on your iPhone: read, answer, approve and send out workers from anywhere.</td>
+</tr>
+</table>
+
+> It is early (0.x): the tools are stable enough for daily use, but expect changes
+> between minor versions.
 
 ## Why
 
@@ -64,19 +95,23 @@ Antigravity picks up `~/.gemini/config/plugins/anti-fugato` on the next start.
 
 ## Quick start
 
-- “Ask Claude to review the parser changes. Keep it read-only.”
-- “Have Claude and Codex compare implementations, with Gemini as chair.”
-- “Use Ultra to split the change by independent area and verify the integrated result.”
-
-Claude’s read-only profile omits shell and write tools. Its workspace-write profile adds Fugato's confined file operations and CLI-managed Bash permissions. These profiles do not provide OS-level isolation. A command result can omit the exit code. Review the recorded status, inspect the actual diff and rerun the important checks. A permission request must be answered by ID. When steering a Claude job, inspect delivery in the detailed status before resending.
-
 Ask Antigravity in plain language. The bundled rules and skills tell it when to
-reach for Codex.
+reach for Codex or Claude.
 
 - “Have Codex do an adversarial review of my uncommitted changes.”
 - “Pair with Codex to fix the failing tests, and show me the command evidence.”
 - “Start a roundtable with Codex and Gemini seats on whether we should move the cache to SQLite.”
+- “Ask Claude to review the parser changes. Keep it read-only.”
+- “Have Claude and Codex compare implementations, with Gemini as chair.”
+- “Use Ultra to split the change by independent area and verify the integrated result.”
 - “Open Fugato Live.”
+
+Name the provider with `backend="claude"` on `codex_start`, `codex_review` or
+`codex_models`. Without it the work goes to Codex. Claude runs through
+`claude -p` with its own session and a private bridge back to the chair. The
+`claude-worker` relay follows the same native workflow as `codex-worker`.
+
+Claude’s read-only profile omits shell and write tools. Its workspace-write profile adds Fugato's confined file operations and CLI-managed Bash permissions. These profiles do not provide OS-level isolation. A command result can omit the exit code. Review the recorded status, inspect the actual diff and rerun the important checks. A permission request must be answered by ID. When steering a Claude job, inspect delivery in the detailed status before resending.
 
 ## Fugato Live
 
@@ -89,20 +124,20 @@ the switch at the top shows every conversation.
   <tr>
     <td width="33%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/codex-live-overview-dark.png">
-        <img src="docs/assets/codex-live-overview-light.png" alt="Overview list: a worker waiting for an answer at the top, two running workers with their current commands, an open roundtable with its latest decision, and a finished review">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/fugato-live-overview-dark.png">
+        <img src="docs/assets/fugato-live-overview-light.png" alt="Overview list: a worker waiting for an answer at the top, two running workers with their current commands, an open roundtable with its latest decision, and a finished review">
       </picture>
     </td>
     <td width="33%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/codex-live-question-dark.png">
-        <img src="docs/assets/codex-live-question-light.png" alt="A worker paused on a question with three suggested answers as buttons and an answer box below">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/fugato-live-question-dark.png">
+        <img src="docs/assets/fugato-live-question-light.png" alt="A worker paused on a question with three suggested answers as buttons and an answer box below">
       </picture>
     </td>
     <td width="33%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/codex-live-roundtable-dark.png">
-        <img src="docs/assets/codex-live-roundtable-light.png" alt="A roundtable with its latest decision pinned on top, filter chips by post kind, and threaded posts from Codex and Gemini seats">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/fugato-live-roundtable-dark.png">
+        <img src="docs/assets/fugato-live-roundtable-light.png" alt="A roundtable with its latest decision pinned on top, filter chips by post kind, and threaded posts from Codex and Gemini seats">
       </picture>
     </td>
   </tr>
@@ -124,9 +159,9 @@ What you can do from the pane:
 | Roundtable | Filter posts by kind, reply to a post, post as Chair (the first line becomes the headline), close the room |
 | Journal | Goals, acceptance criteria and verdicts that survive context compaction |
 
-Each worker appears as a seal with its initial. The ring shows its state: a
-moving arc while it works, an amber ring when it waits for you, and a small badge
-(done, failed or stopped) once it finishes. Roundtables use a square tile.
+Each worker is the animal of its assistant. It walks while it works, sits with a
+“!” when it waits for you, and lies down once it has finished. A small mark
+shows whether it failed or was stopped. Roundtables use a square tile.
 
 The pane takes its background, text colours and font from Antigravity's theme
 (the MCP Apps design tokens), and mixes every hover, selection and border shade
@@ -178,6 +213,8 @@ The MCP server exposes these tools to the agent:
 | `codex_journal` | Record goals, criteria and verdicts that survive compaction |
 | `forum_start` / `forum_read` / `forum_post` / `forum_close` | Run a roundtable |
 | `codex_open_live` | Open or refresh Fugato Live |
+
+[Herdr Link](https://github.com/Ghqqqq/herdr-link) shows the same workers, read-only, in the terminal and on the phone. [How it reads them](docs/herdr.md).
 
 A `PreInvocation` hook reminds the agent when a worker is waiting for an answer
 or finished without its report being picked up.

@@ -1,5 +1,5 @@
-/* Codex Live — Anti-Fugato side pane.
-   Each worker is a seal (its initial in a circle) whose ring carries live state;
+/* Fugato Live — the side pane.
+   Each worker is an animal of Herdr Link's pasture, and how it stands is its state;
    everything around it stays quiet. Surfaces follow the host: Antigravity passes
    its theme as MCP Apps tokens (--color-*, --font-sans), and every derived neutral
    (hover, selection, borders) is mixed from the host's own background and text so
@@ -8,35 +8,35 @@
 /* ---------- Fallback palettes (used only when the host sends no tokens) ---------- */
 :root {
   color-scheme: light;
-  --fb-bg: #ffffff;
-  --fb-text: #1d1d21;
-  --fb-accent: #2c62c6;
-  --fb-ok: #17784a;
+  --fb-bg: #fbfaff;
+  --fb-text: #2b2140;
+  --fb-accent: #5a5299;
+  --fb-ok: #2c7550;
   --fb-warn: #9c5700;
-  --fb-danger: #c4312e;
+  --fb-danger: #c0353a;
   --shadow-pop: 0 6px 24px rgb(0 0 0 / 0.12), 0 0 0 1px rgb(0 0 0 / 0.06);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --fb-bg: #18181b;
-  --fb-text: #e8e8ed;
-  --fb-accent: #8fb3ff;
-  --fb-ok: #5cc690;
-  --fb-warn: #eeb24e;
-  --fb-danger: #f2786f;
+  --fb-bg: #1b1c30;
+  --fb-text: #ece9f7;
+  --fb-accent: #b5b1ee;
+  --fb-ok: #8fd3a8;
+  --fb-warn: #ffc56b;
+  --fb-danger: #f5909c;
   --shadow-pop: 0 8px 28px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(255 255 255 / 0.06);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --fb-bg: #18181b;
-    --fb-text: #e8e8ed;
-    --fb-accent: #8fb3ff;
-    --fb-ok: #5cc690;
-    --fb-warn: #eeb24e;
-    --fb-danger: #f2786f;
+    --fb-bg: #1b1c30;
+    --fb-text: #ece9f7;
+    --fb-accent: #b5b1ee;
+    --fb-ok: #8fd3a8;
+    --fb-warn: #ffc56b;
+    --fb-danger: #f5909c;
     --shadow-pop: 0 8px 28px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(255 255 255 / 0.06);
   }
 }
@@ -197,70 +197,78 @@ kbd {
   animation: ripple 2s var(--ease) infinite;
 }
 
-/* ---------- Seals: a worker's initial, its ring is its state ---------- */
-.seal {
-  --size: 26px;
+/* ---------- Animals: who works, and how it goes ---------- */
+.animal {
+  --step: 3px;
   position: relative;
   flex: none;
-  width: var(--size);
-  height: var(--size);
-  display: inline-grid;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--bg-raised);
-  box-shadow: inset 0 0 0 1px var(--border-2);
-  color: var(--text-2);
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 1;
+  display: inline-block;
+  width: calc(12 * var(--step));
+  height: calc(10 * var(--step));
   user-select: none;
 }
-.seal[data-size="sm"] {
-  --size: 20px;
+.animal svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.animal path {
+  fill: var(--on-dark);
+}
+@supports (color: light-dark(#000, #fff)) {
+  .animal path {
+    fill: light-dark(var(--on-light), var(--on-dark));
+  }
+}
+.animal[data-size="sm"] {
+  --step: 1.5px;
+}
+.animal[data-size="lg"] {
+  --step: 4px;
+}
+/* Two drawings make a walk. */
+.animal .step-a {
+  animation: step 0.72s steps(1) infinite;
+}
+.animal .step-b {
+  opacity: 0;
+  animation: step 0.72s steps(1) -0.36s infinite;
+}
+.animal[data-tone="waiting"] svg {
+  animation: hop 2.4s steps(1) infinite;
+}
+.animal[data-tone="queued"],
+.animal[data-tone="idle"] {
+  opacity: 0.5;
+}
+.animal[data-tone="done"],
+.animal[data-tone="failed"],
+.animal[data-tone="stopped"] {
+  opacity: 0.88;
+}
+/* It calls you. */
+.animal-call {
+  position: absolute;
+  right: -4px;
+  top: -5px;
+  min-width: 13px;
+  height: 13px;
+  border-radius: 7px;
+  background: var(--warn);
+  color: var(--bg);
+  box-shadow: 0 0 0 2px var(--row-bg, var(--bg));
   font-size: 10px;
+  font-weight: 800;
+  line-height: 13px;
+  text-align: center;
 }
-.seal[data-size="lg"] {
-  --size: 30px;
-  font-size: 13px;
+.animal[data-size="sm"] .animal-call {
+  display: none;
 }
-.seal[data-tone="running"] {
-  color: var(--accent);
-  background: var(--tint-accent);
-  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--accent) 24%, var(--bg));
+.animal[data-size="sm"] svg {
+  animation: none;
 }
-/* The working arc: a short comet tracing the ring. */
-.seal[data-tone="running"]::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: conic-gradient(transparent 50%, var(--accent));
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.75px), #000 calc(100% - 1.5px));
-  mask: radial-gradient(farthest-side, transparent calc(100% - 1.75px), #000 calc(100% - 1.5px));
-  animation: spin 1.15s linear infinite;
-}
-.seal[data-tone="queued"] {
-  box-shadow: none;
-  border: 1.5px dashed var(--text-3);
-  color: var(--text-3);
-}
-.seal[data-tone="waiting"] {
-  color: var(--warn);
-  background: var(--tint-warn);
-  box-shadow: inset 0 0 0 1.5px var(--warn);
-}
-.seal[data-tone="waiting"]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  animation: halo 2.4s ease-out infinite;
-}
-.seal[data-tone="idle"] {
-  color: var(--text-3);
-  box-shadow: inset 0 0 0 1px var(--border);
-}
-.seal-badge {
+.animal-badge {
   position: absolute;
   right: -3px;
   bottom: -3px;
@@ -269,22 +277,42 @@ kbd {
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: var(--ok);
+  background: var(--danger);
   color: var(--bg);
   box-shadow: 0 0 0 2px var(--row-bg, var(--bg));
 }
-.seal-badge .icon {
+.animal-badge .icon {
   stroke-width: 2.6;
 }
-.seal[data-tone="failed"] .seal-badge {
-  background: var(--danger);
-}
-.seal[data-tone="stopped"] .seal-badge {
+.animal[data-tone="stopped"] .animal-badge {
   background: var(--text-3);
 }
-.seal[data-size="lg"] .seal-badge {
-  right: -2px;
-  bottom: -2px;
+/* The herd sleeps on its meadow while there is nothing to do. */
+.herd {
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 14px;
+  width: 220px;
+  margin: 0 auto 16px;
+  border-bottom: 4px solid color-mix(in oklab, var(--accent) 34%, var(--bg));
+}
+
+/* ---------- The tile of a roundtable ---------- */
+.seal {
+  --size: 32px;
+  position: relative;
+  flex: none;
+  width: var(--size);
+  height: var(--size);
+  display: inline-grid;
+  place-items: center;
+  background: var(--bg-raised);
+  box-shadow: inset 0 0 0 1px var(--border-2);
+  user-select: none;
+}
+.seal[data-size="lg"] {
+  --size: 38px;
 }
 /* Roundtables are square, so they never read as workers. */
 .seal.is-room {
@@ -592,8 +620,8 @@ kbd {
 .row {
   --row-bg: var(--bg);
   display: grid;
-  grid-template-columns: 26px minmax(0, 1fr);
-  gap: 10px;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 12px;
   align-items: center;
   width: 100%;
   min-height: 44px;
@@ -1958,16 +1986,6 @@ button.ref:hover .ref-text {
 .empty-body p {
   margin: 0;
 }
-/* An empty bench: the seals workers will fill. */
-.empty-seals {
-  display: flex;
-  justify-content: center;
-  gap: 8px;
-  margin: 0 0 16px;
-}
-.empty-seals .seal {
-  --size: 30px;
-}
 .hints {
   margin: 18px 0 0;
   padding: 0;
@@ -2018,13 +2036,21 @@ button.ref:hover .ref-text {
     opacity: 0;
   }
 }
-@keyframes halo {
+@keyframes step {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 45%, transparent);
+    opacity: 1;
   }
-  70%,
-  100% {
-    box-shadow: 0 0 0 6px color-mix(in srgb, var(--warn) 0%, transparent);
+  50% {
+    opacity: 0;
+  }
+}
+@keyframes hop {
+  0%,
+  12% {
+    transform: none;
+  }
+  6% {
+    transform: translateY(calc(-1 * var(--step)));
   }
 }
 @keyframes toast-in {
@@ -2040,13 +2066,14 @@ button.ref:hover .ref-text {
 }
 @media (prefers-reduced-motion: reduce) {
   .pulse-dot::after,
-  .seal[data-tone="waiting"]::after,
+  .animal svg,
+  .animal .step-a,
+  .animal .step-b,
   .skeleton,
   .toast {
     animation: none;
   }
-  .spinner,
-  .seal[data-tone="running"]::before {
+  .spinner {
     animation: none;
   }
 }

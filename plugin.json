@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "anti-fugato",
   "displayName": "Anti-Fugato",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Run Claude Code and Codex workers from Antigravity with Fugato Live, evidence reports and mixed roundtables.",
   "logo": "assets/logo.svg",
   "author": {

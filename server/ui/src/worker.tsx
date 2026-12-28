@@ -19,7 +19,8 @@ import {
 } from "./format";
 import { projectTimeline, type TimelineNode } from "./timeline";
 import type { ActivityEntry, LiveJob, LiveRoom, PendingQuestion } from "./types";
-import { Icon, Markdown, Meta, Seal, Tabs } from "./ui";
+import { Animal } from "./animal";
+import { Icon, Markdown, Meta, Tabs } from "./ui";
 
 export interface WorkerActions {
   answer(job: LiveJob, questionId: string, answer: string): Promise<boolean>;
@@ -498,7 +499,7 @@ export function WorkerDetail({ job, room, now, busy, actions, onBack }: { job: L
               <Icon name="back" />
             </button>
           ) : null}
-          <Seal name={job.workerName} status={job.status} size="lg" />
+          <Animal backend={job.backend} status={job.status} size="lg" />
           <div class="detail-title-main">
             <h1 class="detail-title is-name" title={job.workerName}>
               {job.workerName}

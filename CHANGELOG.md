@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+- **Workers are animals.** Fugato Live shows each worker as the animal of its assistant, the same as in Herdr Link and in Fugato's own pane: the dog is Claude, the sheep Codex, the owl Gemini. It walks while it works, sits with a “!” when it waits for you and lies down when it is done. The drawings are a copy of Herdr Link's `assets/scene.json` (`server/ui/sync-animals.mjs`).
+- Without colours from the host the pane uses the night and the morning of the same pasture.
+- New README, banner and logo, shared with Fugato, Codex Fugato and Herdr Link.
+
 ## 0.4.0
 
 - Run Claude Code through a restricted print stream. Continue exact sessions, answer questions, review permission requests and track steering receipts.

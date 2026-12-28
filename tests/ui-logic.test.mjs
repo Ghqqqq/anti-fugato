@@ -248,3 +248,23 @@ test("file references resolve against the worker's directory", () => {
   assert.equal(ui.toFileUri(null, "relative.ts"), null);
   assert.deepEqual(ui.splitPath("/repo/src/money/round.ts", "/repo"), { dir: "src/money/", name: "round.ts" });
 });
+
+test("each provider has its own animal, drawn on the same grid in inks for both themes", async () => {
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "anti-fugato-animals-")), "animals.mjs");
+  await build({
+    stdin: { contents: 'export { animalOf } from "./animal"; export { ANIMALS, INKS } from "./sprites";', resolveDir: uiSrc, loader: "ts" },
+    bundle: true, format: "esm", platform: "node", jsx: "automatic", jsxImportSource: "preact", outfile: out
+  });
+  const { animalOf, ANIMALS, INKS } = await import(pathToFileURL(out).href);
+  assert.deepEqual(["claude", "antigravity", "gemini", "codex", undefined].map(animalOf), ["claude", "agy", "agy", "codex", "codex"]);
+  for (const poses of Object.values(ANIMALS)) {
+    assert.deepEqual(Object.keys(poses), ["look", "a", "b", "rest"]);
+    for (const rows of Object.values(poses)) {
+      assert.equal(rows.length, 10);
+      for (const row of rows) {
+        assert.equal(row.length, 12);
+        for (const ink of row.replaceAll(".", "")) assert.equal(INKS[ink]?.length, 2, ink);
+      }
+    }
+  }
+});

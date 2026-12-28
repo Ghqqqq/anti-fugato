@@ -1,7 +1,6 @@
 // Shared presentational pieces: icons, status marks, markdown, tabs.
 import type { ComponentChildren, JSX } from "preact";
 import { useMemo } from "preact/hooks";
-import { jobTone, type JobTone } from "./format";
 import { renderMarkdown } from "./markdown";
 
 const PATHS: Record<string, JSX.Element> = {
@@ -101,30 +100,6 @@ export function Icon({ name, size = 16, class: cls }: { name: keyof typeof PATHS
     <svg class={`icon ${cls || ""}`} width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
       {PATHS[name] || null}
     </svg>
-  );
-}
-
-function initial(name?: string | null): string {
-  const ch = Array.from((name || "").trim())[0];
-  return ch ? ch.toLocaleUpperCase() : "?";
-}
-
-/**
- * A worker's seal: its initial in a circle. The ring carries live state (a moving arc
- * while it works, a steady ring while it waits for you); a finished worker drops the
- * ring and wears a small badge instead.
- */
-export function Seal({ name, status, tone: forced, size = "md" }: { name?: string | null; status?: string; tone?: JobTone | "idle"; size?: "sm" | "md" | "lg" }) {
-  const tone = forced || (status === "queued" ? "queued" : jobTone(status));
-  return (
-    <span class="seal" data-tone={tone} data-size={size} aria-hidden="true">
-      <span class="seal-letter">{initial(name)}</span>
-      {tone === "done" || tone === "failed" || tone === "stopped" ? (
-        <span class="seal-badge">
-          <Icon name={tone === "done" ? "check" : tone === "failed" ? "x" : "minus"} size={8} />
-        </span>
-      ) : null}
-    </span>
   );
 }
 

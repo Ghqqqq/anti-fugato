@@ -4,7 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Composer } from "./composer";
 import { providerLabel, compactNumber, plural, postHeadline, relativeAge, statusLabel } from "./format";
 import type { LiveRoom, RoundtableMember, RoundtablePost } from "./types";
-import { Icon, Markdown, Meta, RoomSeal, Seal, Tabs } from "./ui";
+import { Animal } from "./animal";
+import { Icon, Markdown, Meta, RoomSeal, Tabs } from "./ui";
 
 export interface RoomActions {
   post(room: LiveRoom, kind: string, body: string, replyTo: number | null): Promise<boolean>;
@@ -102,6 +103,7 @@ function Post({ room, item, now, member, onReply, onOpenRef }: { room: LiveRoom;
         <span class="kind" data-kind={p.kind}>
           {KIND_LABEL[p.kind] || p.kind}
         </span>
+        {!chair && member ? <Animal backend={member.backend} tone="waiting" size="sm" /> : null}
         <span class={`post-author ${chair ? "is-chair" : ""}`}>{chair ? "Chair" : p.author.name}</span>
         {!chair && member ? <span class="post-backend">{backendLabel(member)}</span> : null}
         {p.initial ? <span class="post-flag" title="Written before this seat could read the others">first record</span> : null}
@@ -154,7 +156,7 @@ function SeatRow({ m, now, onOpen }: { m: RoundtableMember; now: number; onOpen?
   const spoken = working ? statusLabel(m.status) : sealed ? "sealed" : "posted";
   const body = (
     <>
-      {working ? <Seal name={m.title || m.name} status={m.status} /> : <Seal name={m.title || m.name} tone={sealed ? "idle" : "done"} />}
+      {working ? <Animal backend={m.backend} status={m.status} /> : <Animal backend={m.backend} tone={sealed ? "idle" : "done"} />}
       <span class="row-main">
         <span class="row-title">
           <span class="row-name">{m.title || m.name}</span>

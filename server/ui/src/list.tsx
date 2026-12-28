@@ -4,7 +4,8 @@ import { useState } from "preact/hooks";
 import { providerLabel, compactNumber, elapsed, jobHeadline, jobSortKey, plural, relativeAge, roomHeadline, seatName, statusLabel } from "./format";
 import type { LiveScope, ScopeMode } from "./scope";
 import type { LiveJob, LiveRoom, LiveState, Selection } from "./types";
-import { Empty, RoomSeal, Seal } from "./ui";
+import { Animal } from "./animal";
+import { Empty, RoomSeal } from "./ui";
 
 const RECENT_LIMIT = 8;
 
@@ -49,7 +50,7 @@ function JobRow({ job, selected, other, now, onPick }: { job: LiveJob; selected:
   const tag = seat || job.role || job.kind || "";
   return (
     <button type="button" class="row" aria-current={selected ? "true" : undefined} data-scope={other ? "other" : undefined} data-tone={waiting ? "waiting" : undefined} onClick={onPick}>
-      <Seal name={job.workerName} status={job.status} />
+      <Animal backend={job.backend} status={job.status} />
       <span class="row-main">
         <span class="row-title">
           <span class="row-name">{job.workerName}</span>
@@ -143,10 +144,10 @@ export function Overview({ scope, onScope, selection, now, onSelect }: OverviewP
       <Empty
         title="No workers yet"
         art={
-          <div class="empty-seals" aria-hidden="true">
-            <span class="seal" data-tone="queued" />
-            <span class="seal" data-tone="queued" />
-            <span class="seal is-room" data-tone="queued" />
+          <div class="herd" aria-hidden="true">
+            <Animal backend="claude" tone="done" size="lg" />
+            <Animal backend="codex" tone="done" size="lg" />
+            <Animal backend="antigravity" tone="done" size="lg" />
           </div>
         }
       >
